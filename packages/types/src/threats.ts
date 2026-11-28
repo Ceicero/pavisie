@@ -2,13 +2,12 @@
  * Shared DTOs for the dashboard Threat overview page
  * (`/dashboard/[guildId]/threats`).
  *
- * `ThreatIncidentDto` is the contract Claude's raid-mode API will satisfy.
- * Until that API exists, `GET /guilds/:guildId/threats/incidents` is served
- * from the adapter in `apps/api/src/lib/threat-incidents.ts`, which returns
- * an empty list in production (no fixture incidents). Swapping to the real
- * source is a one-file change behind that adapter; this module's shapes
- * should not need to change when that happens, except to add fields the
- * real API introduces.
+ * `ThreatIncidentDto` is the contract the raid-mode incidents API satisfies.
+ * `GET /guilds/:guildId/threats/incidents` is served from the adapter in
+ * `apps/api/src/lib/threat-incidents.ts`, which maps raid mode's
+ * `RaidModeIncident` rows to this shape. Swapping the source is still a
+ * one-file change behind that adapter; this module's shapes should not
+ * need to change when that happens, except to add fields the API introduces.
  *
  * The audit-trail half is live now: it is a filtered, read-only view of the
  * existing `AuditLog` table (every `moderation.*` action, including
@@ -47,10 +46,10 @@ export type ThreatIncidentStatus = 'active' | 'ended';
  */
 export interface ThreatIncidentDto {
   /**
-   * Stable id for this incident. The stub uses `{kind}-{status}-{guildId}`
-   * (plus a discriminator when a guild has more than one of the same kind).
-   * The real API may use a different opaque id; clients must treat it as
-   * an opaque string.
+   * Stable id for this incident. The live adapter uses the raid mode row
+   * id (`row.id`) for a `raid` incident, and `${row.id}:lockdown` for the
+   * companion `lockdown` incident when a lockdown was applied. Clients
+   * must treat it as an opaque string.
    */
   id: string;
   guildId: string;

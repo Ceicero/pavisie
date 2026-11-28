@@ -8,9 +8,9 @@ export interface EmptyStateProps extends React.HTMLAttributes<HTMLDivElement> {
   action?: React.ReactNode;
 }
 
-/** Placeholder shown when a list/section has nothing to display yet. Never used to fake real data. */
+/** Placeholder shown when a list/section has nothing to display yet. Never used to fake real data. Defaults to `role="status"`; pass a different `role` to override. */
 export const EmptyState = React.forwardRef<HTMLDivElement, EmptyStateProps>(
-  ({ className, icon, title, description, action, ...props }, ref) => (
+  ({ className, icon, title, description, action, role = 'status', ...props }, ref) => (
     <div
       ref={ref}
       className={cn(
@@ -18,6 +18,7 @@ export const EmptyState = React.forwardRef<HTMLDivElement, EmptyStateProps>(
         className,
       )}
       {...props}
+      role={role}
     >
       {icon ? <div className="text-muted-foreground [&_svg]:h-10 [&_svg]:w-10">{icon}</div> : null}
       <div className="space-y-1">
