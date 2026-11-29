@@ -13,7 +13,7 @@ specific error.
 | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------- | --------------------------------------------------- |
 | **Discord Developer Portal** (discord.com/developers) — sign in with your normal Discord account | Creates the bot application itself                            | Free                                                |
 | **Railway** (railway.app) — sign in with GitHub                                                  | Hosts the bot, API, dashboard, and website, plus the database | Paid — see [What costs money](#5-what-costs-money)  |
-| **Stripe** (stripe.com) — optional, only if you want donations                                   | Processes donation payments                                   | Free to sign up; they take a small cut per donation |
+| **Ko-fi** (ko-fi.com) — optional, only if you want donations                                     | Your donation page; the website's Donate button links to it   | Free to sign up; check ko-fi.com for current fees   |
 | **Domain registrar** — wherever you bought `pavisie.com`                                     | Points the domain at Railway                                  | Whatever you already pay for the domain             |
 | **GitHub** — you already have this since the code lives there                                    | Railway deploys straight from your GitHub repo                | Free                                                |
 
@@ -122,8 +122,8 @@ Secret**. Keep them private — anyone with the bot token can control your bot.
 - Visit `https://pavisie.com` — you should see the Pavisie website.
 - Visit `https://app.pavisie.com` — you should see the dashboard login page. Click **Login
   with Discord**, approve, and you should land on a page listing your Discord servers.
-- In Discord, go to a server you manage and try typing `/health` — if the bot responds with an
-  embed showing "status: ok", everything is connected.
+- In Discord, go to a server you manage and try typing `/health` — if the bot responds with a
+  "Bot health" embed showing **Redis** and **Database** as "✅ OK", everything is connected.
 - If `/health` (or any slash command) doesn't show up at all, you still need to **invite the bot**
   and **register its commands** — see the next section.
 
@@ -131,7 +131,7 @@ Secret**. Keep them private — anyone with the bot token can control your bot.
 
 1. Build your invite link by filling in your Application ID from step 2:
    ```
-   https://discord.com/oauth2/authorize?client_id=YOUR_APPLICATION_ID&scope=bot%20applications.commands&permissions=1504198388950
+   https://discord.com/oauth2/authorize?client_id=YOUR_APPLICATION_ID&scope=bot%20applications.commands&permissions=1504210971734
    ```
    Open it in a browser, pick a server you manage, and click **Authorize**.
 2. After the bot joins, **immediately try typing `+help` in any channel**. That lists every command.
@@ -170,11 +170,12 @@ committing** — hosting prices change.
 | ---------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
 | Railway (4 services + Postgres + Redis, low traffic) | Roughly $15–30/month depending on usage; Railway bills by actual resource use on top of a small base plan   |
 | Domain registration (`pavisie.com`)              | Usually $10–20/**year**, already a sunk cost if you own it                                                  |
-| Stripe                                               | No monthly fee — they take a small percentage + fixed fee per donation processed (check stripe.com/pricing) |
+| Ko-fi (optional, for donations)                      | No monthly fee to start; check ko-fi.com for its current fees                                               |
 | Discord Developer Portal                             | Free                                                                                                        |
 
-Donations collected through the Stripe-powered **Donate** page on the website fund hosting costs
-directly — that's the intended purpose stated on the page itself.
+Donations go through Ko-fi: the website's **Donate** page links to your Ko-fi page once `KOFI_URL`
+is set (until then the page says donations aren't configured). Pavisie itself never processes
+payments. Donations fund hosting and development — that's the purpose stated on the page itself.
 
 ## If something goes wrong
 
