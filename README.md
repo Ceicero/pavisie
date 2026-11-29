@@ -81,7 +81,7 @@ have it degrade gracefully instead of breaking — see `docs/PERMISSIONS.md` for
 | **Game Stats**         | Steam-linked leaderboards for a shared game (Dead by Daylight first) — opt-in linking, self-service. Unavailable until a Steam Web API key is configured. | Disabled             | —                               |
 | **Economy**            | Optional virtual-currency balance/daily/give/leaderboard — no real money, ever.                                          | Disabled             | —                               |
 | **Utility**            | `/help`, user/server info, timestamps, embed builder, AFK, translation, weather, bot health.                             | Enabled              | —                               |
-| **Music & Media**      | Playlist/queue management for a legal, user-authorized audio provider only. Unavailable until one is configured.         | Disabled             | —                               |
+| **Music & Media**      | Queues/playlists for a legal, user-authorized audio provider; `/music` explains why until one is configured.             | Disabled             | —                               |
 | **Integrations**       | Secure connector framework for notifications and alerts: Twitch stream-live alerts, YouTube, Instagram, Reddit, Steam, Google/Microsoft Calendar, webhooks. | Disabled             | —                               |
 | **AI Assistant**       | Optional `/ask`, `/summarize`, `/draft`, `/mod-assist` — per-server opt-in, cooldowns, token budgets.                    | Disabled             | Message Content                 |
 
