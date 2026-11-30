@@ -23,7 +23,10 @@
     "flagSingle": "single choice",
     "resultTie": "Tie: {labels} ({votes} each)",
     "resultNoVotes": "No votes",
-    "embedNoOptions": "_No options._"
+    "embedNoOptions": "_No options._",
+    "voteCountOne": "{count} vote",
+    "voteCountOther": "{count} votes",
+    "votersMore": "+{count} more"
   },
   "giveaway": {
     "emptyPrize": "The prize can't be empty.",
