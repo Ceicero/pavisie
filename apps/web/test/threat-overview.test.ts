@@ -251,6 +251,8 @@ describe('LiveIncidentsPanel states', () => {
     });
     expect(html).toContain('Could not load threats');
     expect(html).toContain('network down');
+    expect(html).toContain('role="alert"');
+    expect(html).not.toContain('role="status"');
     expect(html).not.toContain(NO_ACTIVE_THREATS_MESSAGE);
     expect(html).not.toContain(NO_ACTIVE_THREATS_DESCRIPTION);
     expect(html).not.toContain('aria-label="Loading threats"');

@@ -9,7 +9,7 @@ export interface ErrorStateProps {
   title?: string;
 }
 
-/** Standard error display for a failed query, with a human message and an optional retry button. */
+/** Standard error display for a failed query, with a human message and an optional retry button. Renders with `role="alert"` instead of EmptyState's default `role="status"`. */
 export function ErrorState({ error, onRetry, title = 'Something went wrong' }: ErrorStateProps) {
   const description =
     error instanceof ApiClientError
@@ -22,6 +22,7 @@ export function ErrorState({ error, onRetry, title = 'Something went wrong' }: E
 
   return (
     <EmptyState
+      role="alert"
       icon={<AlertTriangle aria-hidden="true" />}
       title={title}
       description={description}
