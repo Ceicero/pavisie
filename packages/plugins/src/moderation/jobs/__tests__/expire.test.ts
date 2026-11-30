@@ -36,9 +36,9 @@ describe('expireJob — enforcer timed MUTE (ROLE_ADD) expiry', () => {
       prismaOverrides: {
         moderationCase: {
           findUnique: async () => enforcerMuteCase(),
-          update: async (args: any) => {
+          updateMany: async (args: any) => {
             updateCalls.push(args);
-            return { ...enforcerMuteCase(), ...args.data };
+            return { count: 1 };
           },
         },
       },
@@ -61,6 +61,7 @@ describe('expireJob — enforcer timed MUTE (ROLE_ADD) expiry', () => {
 
     expect(removeRole).toHaveBeenCalledWith(ROLE_ID, expect.stringContaining('Mute expired'));
     expect(updateCalls).toHaveLength(1);
+    expect((updateCalls[0] as any).where).toEqual({ id: CASE_ID, expiredAt: null });
     expect((updateCalls[0] as any).data.expiredAt).toBeInstanceOf(Date);
   });
 
@@ -73,9 +74,9 @@ describe('expireJob — enforcer timed MUTE (ROLE_ADD) expiry', () => {
       prismaOverrides: {
         moderationCase: {
           findUnique: async () => enforcerMuteCase(),
-          update: async (args: any) => {
+          updateMany: async (args: any) => {
             updateCalls.push(args);
-            return {};
+            return { count: 1 };
           },
         },
       },
@@ -89,6 +90,7 @@ describe('expireJob — enforcer timed MUTE (ROLE_ADD) expiry', () => {
     expect(fetchMember).toHaveBeenCalledWith({ user: TARGET_ID, force: true });
     expect(removeRole).not.toHaveBeenCalled();
     expect(updateCalls).toHaveLength(1);
+    expect((updateCalls[0] as any).where).toEqual({ id: CASE_ID, expiredAt: null });
   });
 
   it('does not touch roles for a ROLE_ADD case that is not an enforcer mute, but still marks it expired', async () => {
@@ -99,9 +101,9 @@ describe('expireJob — enforcer timed MUTE (ROLE_ADD) expiry', () => {
       prismaOverrides: {
         moderationCase: {
           findUnique: async () => enforcerMuteCase({ metadata: { someOtherThing: true } }),
-          update: async (args: any) => {
+          updateMany: async (args: any) => {
             updateCalls.push(args);
-            return {};
+            return { count: 1 };
           },
         },
       },
@@ -120,6 +122,7 @@ describe('expireJob — enforcer timed MUTE (ROLE_ADD) expiry', () => {
 
     expect(removeRole).not.toHaveBeenCalled();
     expect(updateCalls).toHaveLength(1);
+    expect((updateCalls[0] as any).where).toEqual({ id: CASE_ID, expiredAt: null });
   });
 
   it('is a no-op when the case is already expired', async () => {
@@ -128,7 +131,7 @@ describe('expireJob — enforcer timed MUTE (ROLE_ADD) expiry', () => {
       prismaOverrides: {
         moderationCase: {
           findUnique: async () => enforcerMuteCase({ expiredAt: new Date() }),
-          update,
+          updateMany: update,
         },
       },
     });
@@ -151,9 +154,9 @@ describe('expireJob — overlapping enforcer mutes on one member', () => {
         moderationCase: {
           findUnique: async () => enforcerMuteCase({ expiresAt: EARLIER }),
           findMany: async () => others,
-          update: async (args: any) => {
+          updateMany: async (args: any) => {
             updateCalls.push(args);
-            return {};
+            return { count: 1 };
           },
         },
       },
@@ -217,13 +220,13 @@ describe('expireJob — temporary BAN expiry', () => {
     return enforcerMuteCase({ type: 'BAN', metadata: null });
   }
   function build(removeBan: () => Promise<unknown>) {
-    const update = vi.fn().mockResolvedValue({});
+    // Only the job's per-case write (where has `id`) is recorded; unban()'s BAN write filters by guild/target/type.
+    const update = vi.fn().mockResolvedValue({ count: 1 });
     const { ctx } = createTestContext({
       prismaOverrides: {
         moderationCase: {
           findUnique: async () => banCase(),
-          update,
-          updateMany: async () => ({ count: 1 }),
+          updateMany: async (args: any) => (args.where.id ? update(args) : { count: 1 }),
           create: async () => ({ id: 'unban-1' }),
         },
       },
@@ -249,6 +252,7 @@ describe('expireJob — temporary BAN expiry', () => {
     );
     await expireJob.processor(ctx, fakeJob(CASE_ID));
     expect(update).toHaveBeenCalledTimes(1);
+    expect(update.mock.calls[0]?.[0].where).toEqual({ id: CASE_ID, expiredAt: null });
   });
 });
 
@@ -262,7 +266,7 @@ describe('expireJob — temp BAN superseded by a newer ban', () => {
    * `caseNumber` and `OR` filters.
    */
   function build(others: Array<{ id: string; expiresAt: Date | null; caseNumber?: number }>) {
-    const update = vi.fn().mockResolvedValue({});
+    const update = vi.fn().mockResolvedValue({ count: 1 });
     const create = vi.fn().mockResolvedValue({ id: 'unban-1' });
     const removeBan = vi.fn().mockResolvedValue(undefined);
     const { ctx } = createTestContext({
@@ -280,8 +284,7 @@ describe('expireJob — temp BAN superseded by a newer ban', () => {
                     : o.expiresAt !== null && o.expiresAt > c.expiresAt.gt,
                 ),
             ) ?? null,
-          update,
-          updateMany: async () => ({ count: 1 }),
+          updateMany: async (args: any) => (args.where.id ? update(args) : { count: 1 }),
           create,
         },
       },
@@ -301,7 +304,7 @@ describe('expireJob — temp BAN superseded by a newer ban', () => {
     expect(removeBan).not.toHaveBeenCalled();
     expect(create).not.toHaveBeenCalled();
     expect(update).toHaveBeenCalledTimes(1);
-    expect(update.mock.calls[0]?.[0].where.id).toBe(CASE_ID);
+    expect(update.mock.calls[0]?.[0].where).toEqual({ id: CASE_ID, expiredAt: null });
   });
 
   it('does not unban when a later-ending temp ban is active', async () => {
@@ -310,6 +313,7 @@ describe('expireJob — temp BAN superseded by a newer ban', () => {
     expect(removeBan).not.toHaveBeenCalled();
     expect(create).not.toHaveBeenCalled();
     expect(update).toHaveBeenCalledTimes(1);
+    expect(update.mock.calls[0]?.[0].where).toEqual({ id: CASE_ID, expiredAt: null });
   });
 
   it('still unbans when the only longer ban case is older than this one (lifted outside the bot)', async () => {
@@ -336,9 +340,9 @@ describe('expireJob — enforcer mute removal failures', () => {
       prismaOverrides: {
         moderationCase: {
           findUnique: async () => enforcerMuteCase(),
-          update: async (args: any) => {
+          updateMany: async (args: any) => {
             updateCalls.push(args);
-            return {};
+            return { count: 1 };
           },
         },
       },
@@ -371,6 +375,7 @@ describe('expireJob — enforcer mute removal failures', () => {
     );
     await expireJob.processor(ctx, fakeJob(CASE_ID));
     expect(updateCalls).toHaveLength(1);
+    expect((updateCalls[0] as any).where).toEqual({ id: CASE_ID, expiredAt: null });
   });
 
   /** Builds a context whose guild or member lookup fails before any role can be removed. */
@@ -380,9 +385,9 @@ describe('expireJob — enforcer mute removal failures', () => {
       prismaOverrides: {
         moderationCase: {
           findUnique: async () => enforcerMuteCase(),
-          update: async (args: any) => {
+          updateMany: async (args: any) => {
             updateCalls.push(args);
-            return {};
+            return { count: 1 };
           },
         },
       },
@@ -420,6 +425,7 @@ describe('expireJob — enforcer mute removal failures', () => {
     });
     await expireJob.processor(ctx, fakeJob(CASE_ID));
     expect(updateCalls).toHaveLength(1);
+    expect((updateCalls[0] as any).where).toEqual({ id: CASE_ID, expiredAt: null });
   });
 
   it('keeps the case active and rethrows when the guild lookup fails during an outage', async () => {
@@ -437,14 +443,15 @@ describe('expireJob — enforcer mute removal failures', () => {
     const { ctx, updateCalls } = buildLookupFailure({ guild: Object.assign(new Error(message), { code }) });
     await expireJob.processor(ctx, fakeJob(CASE_ID));
     expect(updateCalls).toHaveLength(1);
+    expect((updateCalls[0] as any).where).toEqual({ id: CASE_ID, expiredAt: null });
   });
 });
 
 describe('expireJob — skipped and tolerant paths', () => {
   function build(row: unknown, guildFetch: () => Promise<unknown>) {
-    const update = vi.fn().mockResolvedValue({});
+    const update = vi.fn().mockResolvedValue({ count: 1 });
     const { ctx } = createTestContext({
-      prismaOverrides: { moderationCase: { findUnique: async () => row, update } },
+      prismaOverrides: { moderationCase: { findUnique: async () => row, updateMany: update } },
       overrides: { client: { user: { id: 'bot' }, guilds: { fetch: guildFetch } } as any },
     });
     return { ctx, update };
@@ -471,6 +478,7 @@ describe('expireJob — skipped and tolerant paths', () => {
     await expireJob.processor(ctx, fakeJob(CASE_ID));
     expect(timeout).toHaveBeenCalledWith(null, expect.stringContaining('Timeout expired'));
     expect(update).toHaveBeenCalledTimes(1);
+    expect(update.mock.calls[0]?.[0].where).toEqual({ id: CASE_ID, expiredAt: null });
   });
 
   it('marks a TIMEOUT expired even if the member left the server', async () => {
@@ -481,6 +489,7 @@ describe('expireJob — skipped and tolerant paths', () => {
     }));
     await expireJob.processor(ctx, fakeJob(CASE_ID));
     expect(update).toHaveBeenCalledTimes(1);
+    expect(update.mock.calls[0]?.[0].where).toEqual({ id: CASE_ID, expiredAt: null });
   });
 
   it('marks a timed mute expired without calling Discord removal when the member no longer has the role', async () => {
@@ -491,5 +500,100 @@ describe('expireJob — skipped and tolerant paths', () => {
     await expireJob.processor(ctx, fakeJob(CASE_ID));
     expect(remove).not.toHaveBeenCalled();
     expect(update).toHaveBeenCalledTimes(1);
+    expect(update.mock.calls[0]?.[0].where).toEqual({ id: CASE_ID, expiredAt: null });
+  });
+});
+
+/**
+ * Stateful fake of the case row. `closeFirst` simulates someone else (a moderator's untimeout/unban, or the sweep)
+ * closing the case after the job read it but before the job's own write; `updateMany` honors `where.expiredAt: null`
+ * like the database does.
+ */
+function racingCaseStore(row: Record<string, unknown>) {
+  const state = { ...row } as Record<string, any>;
+  const writes: Array<{ where: any; count: number }> = [];
+  const moderationCase = {
+    findUnique: async () => ({ ...state }),
+    findFirst: async () => null,
+    updateMany: async (args: any) => {
+      const { where, data } = args as { where: any; data: any };
+      const matches =
+        where.id === state.id && (!('expiredAt' in where) || state.expiredAt === where.expiredAt);
+      if (matches) Object.assign(state, data);
+      writes.push({ where, count: matches ? 1 : 0 });
+      return { count: matches ? 1 : 0 };
+    },
+  };
+  return { state, writes, moderationCase };
+}
+
+describe('expireJob — case closed by someone else before the job writes', () => {
+  const FIRST_EXPIRED_AT = new Date('2026-01-01T00:00:00.000Z');
+
+  it('keeps the original expiredAt of a TIMEOUT case and does not throw', async () => {
+    const store = racingCaseStore(enforcerMuteCase({ type: 'TIMEOUT', metadata: null }));
+    const member = {
+      communicationDisabledUntilTimestamp: Date.now() + 1000,
+      // A moderator's untimeout lands while the job is lifting the timeout, and closes the case first.
+      timeout: vi.fn(async () => {
+        store.state.expiredAt = FIRST_EXPIRED_AT;
+      }),
+    };
+    const { ctx } = createTestContext({
+      prismaOverrides: { moderationCase: store.moderationCase },
+      overrides: {
+        client: { guilds: { fetch: async () => ({ members: { fetch: async () => member } }) } } as any,
+      },
+    });
+
+    await expect(expireJob.processor(ctx, fakeJob(CASE_ID))).resolves.toBeUndefined();
+
+    expect(member.timeout).toHaveBeenCalledTimes(1);
+    expect(store.writes).toEqual([{ where: { id: CASE_ID, expiredAt: null }, count: 0 }]);
+    expect(store.state.expiredAt).toBe(FIRST_EXPIRED_AT);
+  });
+
+  it('keeps the original expiredAt of an enforcer mute case closed first by someone else', async () => {
+    const store = racingCaseStore(enforcerMuteCase());
+    const remove = vi.fn(async () => {
+      store.state.expiredAt = FIRST_EXPIRED_AT;
+    });
+    const { ctx } = createTestContext({
+      prismaOverrides: { moderationCase: { ...store.moderationCase, findMany: async () => [] } },
+      overrides: {
+        client: {
+          guilds: {
+            fetch: async () => ({
+              members: { fetch: async () => ({ roles: { cache: new Map([[ROLE_ID, true]]), remove } }) },
+            }),
+          },
+        } as any,
+      },
+    });
+
+    await expect(expireJob.processor(ctx, fakeJob(CASE_ID))).resolves.toBeUndefined();
+
+    expect(remove).toHaveBeenCalledTimes(1);
+    expect(store.writes).toEqual([{ where: { id: CASE_ID, expiredAt: null }, count: 0 }]);
+    expect(store.state.expiredAt).toBe(FIRST_EXPIRED_AT);
+  });
+
+  it('closes the case normally when nothing else got there first', async () => {
+    const store = racingCaseStore(enforcerMuteCase({ type: 'TIMEOUT', metadata: null }));
+    const member = {
+      communicationDisabledUntilTimestamp: Date.now() + 1000,
+      timeout: vi.fn().mockResolvedValue(undefined),
+    };
+    const { ctx } = createTestContext({
+      prismaOverrides: { moderationCase: store.moderationCase },
+      overrides: {
+        client: { guilds: { fetch: async () => ({ members: { fetch: async () => member } }) } } as any,
+      },
+    });
+
+    await expireJob.processor(ctx, fakeJob(CASE_ID));
+
+    expect(store.writes).toEqual([{ where: { id: CASE_ID, expiredAt: null }, count: 1 }]);
+    expect(store.state.expiredAt).toBeInstanceOf(Date);
   });
 });

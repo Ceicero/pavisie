@@ -19,6 +19,11 @@ function muteCase(id: string, targetId: string) {
   };
 }
 
+/** Returns the case id when the write is the conditional `{ id, expiredAt: null }`, else a marker that fails the test's id check. */
+function sameWhere(where: { id: string; expiredAt?: unknown }): string {
+  return Object.keys(where).length === 2 && where.expiredAt === null ? where.id : `unconditional:${where.id}`;
+}
+
 const job = { data: {} } as unknown as Job<Record<string, never>>;
 
 /**
@@ -31,9 +36,10 @@ function build(rows: unknown[], members: Record<string, Error | ReturnType<typeo
     prismaOverrides: {
       moderationCase: {
         findMany: async () => rows,
-        update: async (args: any) => {
-          expiredIds.push(args.where.id);
-          return {};
+        updateMany: async (args: any) => {
+          // Recorded rather than asserted here: the sweep catches errors thrown inside this call.
+          expiredIds.push(sameWhere(args.where));
+          return { count: 1 };
         },
       },
     },
@@ -138,11 +144,11 @@ describe('sweepJob — overdue BAN', () => {
         moderationCase: {
           findMany,
           findFirst: async () => (opts.superseded ? { id: 'newer' } : null),
-          update: async (args: any) => {
-            expiredIds.push(args.where.id);
-            return {};
+          // The job's per-case write has `id` in its where; unban()'s BAN write filters by guild/target/type.
+          updateMany: async (args: any) => {
+            if (args.where.id) expiredIds.push(sameWhere(args.where));
+            return { count: 1 };
           },
-          updateMany: async () => ({ count: 1 }),
           create: async () => ({ id: 'unban-1' }),
         },
       },
@@ -209,5 +215,80 @@ describe('sweepJob — overdue BAN', () => {
     const { ctx, findMany: fm } = buildBans([], { superseded: true, findMany });
     await sweepJob.processor(ctx, job);
     expect(fm).toHaveBeenCalledTimes(10);
+  });
+});
+
+describe('sweepJob — case closed by someone else before the sweep writes', () => {
+  const FIRST_EXPIRED_AT = new Date('2026-01-01T00:00:00.000Z');
+
+  /** Stateful fake: the conditional write only matches rows whose `expiredAt` is still null. */
+  function buildRacing(rows: Array<Record<string, any>>, onRemove: (row: Record<string, any>) => void) {
+    const writes: Array<{ where: any; count: number }> = [];
+    const error = vi.fn();
+    const { ctx } = createTestContext({
+      prismaOverrides: {
+        moderationCase: {
+          findMany: async () => rows.map((r) => ({ ...r })),
+          updateMany: async (args: any) => {
+            const { where, data } = args as { where: any; data: any };
+            const row = rows.find((r) => r.id === where.id);
+            const matches = !!row && (!('expiredAt' in where) || row.expiredAt === where.expiredAt);
+            if (matches) Object.assign(row, data);
+            writes.push({ where, count: matches ? 1 : 0 });
+            return { count: matches ? 1 : 0 };
+          },
+        },
+      },
+      overrides: {
+        logger: { error, warn: vi.fn(), info: vi.fn(), debug: vi.fn() } as any,
+        client: {
+          user: { id: 'bot' },
+          guilds: {
+            fetch: async () => ({
+              members: {
+                fetch: async ({ user }: { user: string }) => ({
+                  roles: {
+                    cache: new Map([[ROLE_ID, true]]),
+                    remove: async () => onRemove(rows.find((r) => r.targetId === user)!),
+                  },
+                }),
+              },
+            }),
+          },
+        } as any,
+      },
+    });
+    return { ctx, writes, error };
+  }
+
+  it('does not overwrite the original expiredAt and does not log an error', async () => {
+    const rows = [muteCase('case-1', 'user-1')] as Array<Record<string, any>>;
+    // The case is closed (e.g. by a moderator) after the sweep read it, while it is lifting the mute.
+    const { ctx, writes, error } = buildRacing(rows, (row) => {
+      row.expiredAt = FIRST_EXPIRED_AT;
+    });
+
+    await expect(sweepJob.processor(ctx, job)).resolves.toBeUndefined();
+
+    expect(writes).toEqual([{ where: { id: 'case-1', expiredAt: null }, count: 0 }]);
+    expect(rows[0]!.expiredAt).toBe(FIRST_EXPIRED_AT);
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it('keeps processing later rows when the conditional write matches nothing', async () => {
+    const rows = [muteCase('case-1', 'user-1'), muteCase('case-2', 'user-2')] as Array<Record<string, any>>;
+    const { ctx, writes, error } = buildRacing(rows, (row) => {
+      if (row.id === 'case-1') row.expiredAt = FIRST_EXPIRED_AT;
+    });
+
+    await sweepJob.processor(ctx, job);
+
+    expect(writes).toEqual([
+      { where: { id: 'case-1', expiredAt: null }, count: 0 },
+      { where: { id: 'case-2', expiredAt: null }, count: 1 },
+    ]);
+    expect(rows[0]!.expiredAt).toBe(FIRST_EXPIRED_AT);
+    expect(rows[1]!.expiredAt).toBeInstanceOf(Date);
+    expect(error).not.toHaveBeenCalled();
   });
 });

@@ -73,6 +73,18 @@ export async function liftTimeoutForCase(
   }
 }
 
+/**
+ * Closes a case only if nothing else closed it first. A moderator's untimeout/unban, the expire job, and the sweep
+ * can all reach the same case; a plain `update` would overwrite the first `expiredAt` with a later time. Same
+ * conditional write as the moderation service and the enforcer.
+ */
+export async function markCaseExpired(ctx: PluginContext, caseId: string): Promise<void> {
+  await ctx.prisma.moderationCase.updateMany({
+    where: { id: caseId, expiredAt: null },
+    data: { expiredAt: new Date() },
+  });
+}
+
 /** Fires once when a specific TIMEOUT, (temp) BAN, or timed ROLE_ADD (enforcer mute) case's duration elapses (scheduled with `jobId: case-<id>`). */
 export const expireJob: PluginJob<ExpireJobData> = {
   name: 'expire',
@@ -113,9 +125,7 @@ export const expireJob: PluginJob<ExpireJobData> = {
       }
     } finally {
       if (markExpired) {
-        await ctx.prisma.moderationCase
-          .update({ where: { id: row.id }, data: { expiredAt: new Date() } })
-          .catch(() => undefined);
+        await markCaseExpired(ctx, row.id).catch(() => undefined);
       }
     }
   },
