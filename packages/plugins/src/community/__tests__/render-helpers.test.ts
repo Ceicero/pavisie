@@ -134,10 +134,7 @@ describe('tallyPollFromRows', () => {
   });
 
   it('omits voter ids when the poll is anonymous, including options with no votes', () => {
-    const votes = [
-      vote({ optionId: 'opt-a', userId: 'u1' }),
-      vote({ optionId: 'opt-a', userId: 'u2' }),
-    ];
+    const votes = [vote({ optionId: 'opt-a', userId: 'u1' }), vote({ optionId: 'opt-a', userId: 'u2' })];
     const tallies = tallyPollFromRows(poll({ anonymous: true }), options, votes);
     expect(tallies[0]).not.toHaveProperty('voterIds');
     expect(tallies).toEqual([
@@ -303,7 +300,9 @@ describe('buildPollEmbed fields', () => {
     expect(tie.data.fields?.find((field) => field.name === 'loc:poll.embedSettings')?.value).toBe(
       'loc:poll.flagAnonymous · loc:poll.flagSingle',
     );
-    expect(tie.data.fields?.find((field) => field.name === 'loc:poll.embedResult')?.value).toBe('loc:poll.resultTie');
+    expect(tie.data.fields?.find((field) => field.name === 'loc:poll.embedResult')?.value).toBe(
+      'loc:poll.resultTie',
+    );
 
     const empty = buildPollEmbed(
       poll({ closed: true, anonymous: false, multiSelect: true }),
@@ -317,6 +316,151 @@ describe('buildPollEmbed fields', () => {
     expect(empty.data.fields?.find((field) => field.name === 'loc:poll.embedResult')?.value).toBe(
       'loc:poll.resultNoVotes',
     );
+  });
+});
+
+describe('buildPollEmbed vote counts', () => {
+  const counts = [
+    { optionId: 'opt-a', label: 'Alpha', position: 0, votes: 0 },
+    { optionId: 'opt-b', label: 'Beta', position: 1, votes: 1 },
+    { optionId: 'opt-c', label: 'Gamma', position: 2, votes: 2 },
+  ];
+
+  it('renders tally lines for 0, 1, and 2 votes from the English locale', () => {
+    const embed = buildPollEmbed(poll(), counts, realT);
+    expect(embed.data.description).toBe(
+      [
+        `**1. Alpha** — 0 votes (0%)\n${'░'.repeat(12)}`,
+        `**2. Beta** — 1 vote (33%)\n${'█'.repeat(6)}${'░'.repeat(6)}`,
+        `**3. Gamma** — 2 votes (67%)\n${'█'.repeat(12)}`,
+      ].join('\n\n'),
+    );
+  });
+
+  it('pluralizes a winner with 1 vote and with 3 votes', () => {
+    const one = buildPollEmbed(
+      poll({ closed: true }),
+      [{ optionId: 'opt-a', label: 'Alpha', position: 0, votes: 1 }],
+      realT,
+    );
+    expect(one.data.fields?.find((field) => field.name === 'Result')?.value).toBe('Alpha (1 vote)');
+
+    const three = buildPollEmbed(
+      poll({ closed: true }),
+      [
+        { optionId: 'opt-a', label: 'Alpha', position: 0, votes: 3 },
+        { optionId: 'opt-b', label: 'Beta', position: 1, votes: 1 },
+      ],
+      realT,
+    );
+    expect(three.data.fields?.find((field) => field.name === 'Result')?.value).toBe('Alpha (3 votes)');
+  });
+
+  it('pluralizes a tie with 1 vote each and with 2 votes each', () => {
+    const oneEach = buildPollEmbed(
+      poll({ closed: true }),
+      [
+        { optionId: 'opt-a', label: 'Alpha', position: 0, votes: 1 },
+        { optionId: 'opt-b', label: 'Beta', position: 1, votes: 1 },
+      ],
+      realT,
+    );
+    expect(oneEach.data.fields?.find((field) => field.name === 'Result')?.value).toBe(
+      'Tie: Alpha, Beta (1 vote each)',
+    );
+
+    const twoEach = buildPollEmbed(
+      poll({ closed: true }),
+      [
+        { optionId: 'opt-a', label: 'Alpha', position: 0, votes: 2 },
+        { optionId: 'opt-b', label: 'Beta', position: 1, votes: 2 },
+      ],
+      realT,
+    );
+    expect(twoEach.data.fields?.find((field) => field.name === 'Result')?.value).toBe(
+      'Tie: Alpha, Beta (2 votes each)',
+    );
+  });
+
+  it('appends +2 more when a non-anonymous option lists 12 voters', () => {
+    const voterIds = Array.from({ length: 12 }, (_, index) => `user-${index + 1}`);
+    const embed = buildPollEmbed(
+      poll({ anonymous: false }),
+      [{ optionId: 'opt-a', label: 'Alpha', position: 0, votes: 12, voterIds }],
+      realT,
+    );
+    const shown = voterIds
+      .slice(0, 10)
+      .map((id) => `<@${id}>`)
+      .join(', ');
+    expect(embed.data.description).toContain(`\n> ${shown} +2 more`);
+    expect(embed.data.description).not.toContain('<@user-11>');
+    expect(embed.data.description).not.toContain('<@user-12>');
+  });
+
+  it('reads the vote-count and overflow keys from the translator', () => {
+    const echoKey = (key: string, vars?: Record<string, string | number>) => {
+      if (!vars) return `loc:${key}`;
+      const rendered = Object.entries(vars)
+        .map(([name, value]) => `${name}=${value}`)
+        .join(';');
+      return `loc:${key}(${rendered})`;
+    };
+
+    const lines = buildPollEmbed(poll(), counts, echoKey);
+    expect(lines.data.description).toContain('loc:poll.voteCountOther(count=0)');
+    expect(lines.data.description).toContain('loc:poll.voteCountOne(count=1)');
+    expect(lines.data.description).toContain('loc:poll.voteCountOther(count=2)');
+
+    const winnerOne = buildPollEmbed(
+      poll({ closed: true }),
+      [{ optionId: 'opt-a', label: 'Alpha', position: 0, votes: 1 }],
+      echoKey,
+    );
+    expect(winnerOne.data.fields?.find((field) => field.name === 'loc:poll.embedResult')?.value).toBe(
+      'Alpha (loc:poll.voteCountOne(count=1))',
+    );
+
+    const winnerThree = buildPollEmbed(
+      poll({ closed: true }),
+      [{ optionId: 'opt-a', label: 'Alpha', position: 0, votes: 3 }],
+      echoKey,
+    );
+    expect(winnerThree.data.fields?.find((field) => field.name === 'loc:poll.embedResult')?.value).toBe(
+      'Alpha (loc:poll.voteCountOther(count=3))',
+    );
+
+    const tieOne = buildPollEmbed(
+      poll({ closed: true }),
+      [
+        { optionId: 'opt-a', label: 'Alpha', position: 0, votes: 1 },
+        { optionId: 'opt-b', label: 'Beta', position: 1, votes: 1 },
+      ],
+      echoKey,
+    );
+    expect(tieOne.data.fields?.find((field) => field.name === 'loc:poll.embedResult')?.value).toBe(
+      'loc:poll.resultTie(labels=Alpha, Beta;votes=loc:poll.voteCountOne(count=1))',
+    );
+
+    const tieTwo = buildPollEmbed(
+      poll({ closed: true }),
+      [
+        { optionId: 'opt-a', label: 'Alpha', position: 0, votes: 2 },
+        { optionId: 'opt-b', label: 'Beta', position: 1, votes: 2 },
+      ],
+      echoKey,
+    );
+    expect(tieTwo.data.fields?.find((field) => field.name === 'loc:poll.embedResult')?.value).toBe(
+      'loc:poll.resultTie(labels=Alpha, Beta;votes=loc:poll.voteCountOther(count=2))',
+    );
+
+    const voterIds = Array.from({ length: 12 }, (_, index) => `user-${index + 1}`);
+    const overflow = buildPollEmbed(
+      poll({ anonymous: false }),
+      [{ optionId: 'opt-a', label: 'Alpha', position: 0, votes: 12, voterIds }],
+      echoKey,
+    );
+    expect(overflow.data.description).toContain(' loc:poll.votersMore(count=2)');
   });
 });
 

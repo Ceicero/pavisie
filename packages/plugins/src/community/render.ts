@@ -18,6 +18,10 @@ const BAR_WIDTH = 12;
 
 type EmbedField = { name: string; value: string; inline?: boolean };
 
+function voteCount(n: number, t: (key: string, vars?: Record<string, string | number>) => string): string {
+  return t(n === 1 ? 'poll.voteCountOne' : 'poll.voteCountOther', { count: n });
+}
+
 function renderBar(count: number, max: number): string {
   if (max <= 0) return '░'.repeat(BAR_WIDTH);
   const filled = Math.round((count / max) * BAR_WIDTH);
@@ -43,9 +47,13 @@ export function buildPollEmbed(
         ? `\n> ${tally.voterIds
             .slice(0, 10)
             .map((id) => `<@${id}>`)
-            .join(', ')}${tally.voterIds.length > 10 ? ` +${tally.voterIds.length - 10} more` : ''}`
+            .join(', ')}${
+            tally.voterIds.length > 10
+              ? ` ${t('poll.votersMore', { count: tally.voterIds.length - 10 })}`
+              : ''
+          }`
         : '';
-    return `**${i + 1}. ${tally.label}** — ${tally.votes} vote${tally.votes === 1 ? '' : 's'} (${pct}%)\n${renderBar(tally.votes, max)}${voters}`;
+    return `**${i + 1}. ${tally.label}** — ${voteCount(tally.votes, t)} (${pct}%)\n${renderBar(tally.votes, max)}${voters}`;
   });
 
   const status = poll.closed
@@ -65,7 +73,7 @@ export function buildPollEmbed(
   ];
   if (poll.closed) {
     const outcome = pollOutcome(tallies);
-    const votesLabel = `${outcome.votes} vote${outcome.votes === 1 ? '' : 's'}`;
+    const votesLabel = voteCount(outcome.votes, t);
     const result =
       outcome.kind === 'winner'
         ? `${outcome.labels[0]} (${votesLabel})`
