@@ -182,8 +182,9 @@ function timeoutHarness(guildId: string, options: { memberTimeoutEndsAt: number;
         findUnique: async () => row,
         findMany: async () => (row.expiredAt ? [] : [row]),
         updateMany: async (args: unknown) => {
-          const { where } = args as { where: { id: string; expiredAt: null } };
-          if (where.id !== row.id || row.expiredAt !== null) return { count: 0 };
+          // Honour the where clause as written, like the database would: only a conditional write is a no-op.
+          const { where } = args as { where: { id: string; expiredAt?: null } };
+          if (where.id !== row.id || ('expiredAt' in where && row.expiredAt !== null)) return { count: 0 };
           row.expiredAt = new Date();
           return { count: 1 };
         },
@@ -401,8 +402,9 @@ describe('review follow-ups', () => {
             expiresAt: new Date(now + 30 * 60_000),
           }),
           updateMany: async (args: unknown) => {
-            const { where } = args as { where: { id: string; expiredAt: null } };
-            if (where.id !== row.id || row.expiredAt !== null) return { count: 0 };
+            // Honour the where clause as written, like the database would: only a conditional write is a no-op.
+            const { where } = args as { where: { id: string; expiredAt?: null } };
+            if (where.id !== row.id || ('expiredAt' in where && row.expiredAt !== null)) return { count: 0 };
             row.expiredAt = new Date();
             return { count: 1 };
           },
