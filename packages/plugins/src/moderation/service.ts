@@ -352,26 +352,36 @@ export class ModerationServiceImpl implements ModerationService {
    * a follow-up to each, pointing back at the case number. Best-effort, like the original posts: it never throws.
    */
   async reportCaseNotApplied(row: ModerationCase, detail: string): Promise<void> {
-    await this.postModLogEmbed(row.guildId, buildCaseNotAppliedEmbed(row, detail)).catch((err: unknown) =>
-      this.ctx.logger.warn(
+    try {
+      await this.postModLogEmbed(row.guildId, buildCaseNotAppliedEmbed(row, detail));
+    } catch (err) {
+      this.warnQuietly(
         { err: String(err), caseId: row.id },
         'moderation: failed to post not-applied mod-log embed',
-      ),
-    );
+      );
+    }
 
-    const logging = this.ctx.services.get('logging');
-    if (logging) {
-      await logging
-        .log(row.guildId, 'moderation.action', {
+    try {
+      const logging = this.ctx.services.get('logging');
+      if (logging) {
+        await logging.log(row.guildId, 'moderation.action', {
           actorId: row.moderatorId,
           targetId: row.targetId,
           title: `Case #${row.caseNumber} — Not applied`,
           description: detail,
           fields: [{ name: 'Type', value: row.type, inline: true }],
-        })
-        .catch((err: unknown) =>
-          this.ctx.logger.warn({ err: String(err) }, 'moderation: logging.log failed'),
-        );
+        });
+      }
+    } catch (err) {
+      this.warnQuietly({ err: String(err), caseId: row.id }, 'moderation: logging.log failed');
+    }
+  }
+
+  private warnQuietly(context: Record<string, unknown>, message: string): void {
+    try {
+      this.ctx.logger.warn(context, message);
+    } catch {
+      // A failing logger must not turn a best-effort notice into an error.
     }
   }
 

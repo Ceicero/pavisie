@@ -75,7 +75,7 @@ function harness(
     if (options.loggingFails) throw new Error('logging unavailable');
   });
   if (!options.noLogging) services.register('logging', { log } as never);
-  return { service: new ModerationServiceImpl(ctx), sent, log, warn };
+  return { service: new ModerationServiceImpl(ctx), sent, log, warn, services };
 }
 
 describe('ModerationService.reportCaseNotApplied', () => {
@@ -118,6 +118,21 @@ describe('ModerationService.reportCaseNotApplied', () => {
 
     expect(sent).toHaveLength(0);
     expect(log).toHaveBeenCalledTimes(1); // a failed mod-log post does not skip the logging entry
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+
+  it('never throws when logging.log and the logger both throw synchronously', async () => {
+    const { service, services, warn } = harness({ sendFails: true, noLogging: true });
+    services.register('logging', {
+      log: () => {
+        throw new Error('sync logging failure');
+      },
+    } as never);
+    warn.mockImplementation(() => {
+      throw new Error('logger down');
+    });
+
+    await expect(service.reportCaseNotApplied(caseRow(), DETAIL)).resolves.toBeUndefined();
     expect(warn).toHaveBeenCalledTimes(2);
   });
 

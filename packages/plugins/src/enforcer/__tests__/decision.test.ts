@@ -556,7 +556,7 @@ describe('EnforcerService.decide — Discord action failures are not swallowed',
           moderatorId: 'mod-1',
           source: 'bot',
         });
-      return { decide, order, createdRow, reportCaseNotApplied };
+      return { decide, order, createdRow, reportCaseNotApplied, ctx };
     }
 
     it('reports the case as not applied, after closing it, and still propagates the role-add error', async () => {
@@ -565,7 +565,10 @@ describe('EnforcerService.decide — Discord action failures are not swallowed',
       await expect(decide()).rejects.toThrow(/Missing Access/);
 
       expect(reportCaseNotApplied).toHaveBeenCalledTimes(1);
-      expect(reportCaseNotApplied).toHaveBeenCalledWith(createdRow, expect.stringMatching(/not muted/i));
+      expect(reportCaseNotApplied).toHaveBeenCalledWith(
+        createdRow,
+        expect.stringMatching(/did not confirm the mute role/i),
+      );
       expect(order).toEqual(['case.close', 'report']);
     });
 
@@ -581,6 +584,21 @@ describe('EnforcerService.decide — Discord action failures are not swallowed',
       expect(failure).toBeInstanceOf(Error);
       expect((failure as Error).message).toMatch(/Missing Access/);
       expect((failure as Error).message).not.toMatch(/mod log exploded/);
+    });
+
+    it('still rejects with the original role-add error when the report throws synchronously', async () => {
+      const { decide, ctx } = muteHarness({ roleAddFails: true });
+      const reportCaseNotApplied = vi.fn(() => {
+        throw new TypeError('reportCaseNotApplied is not a function');
+      });
+      ctx.services.register('moderation', {
+        ...fakeModeration(),
+        createCase: vi.fn(async () => ({ id: 'case-1', caseNumber: 1 }) as never),
+        reportCaseNotApplied: reportCaseNotApplied as never,
+      });
+
+      await expect(decide()).rejects.toThrow(/Missing Access/);
+      expect(reportCaseNotApplied).toHaveBeenCalledTimes(1);
     });
 
     it('does not report anything when the mute succeeds', async () => {

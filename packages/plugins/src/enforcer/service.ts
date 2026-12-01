@@ -810,21 +810,26 @@ export function createEnforcerService(ctx: PluginContext): EnforcerService {
                 .catch(() => undefined);
               // `createCase` has already posted this case to the mod log as a mute. Say there that it was
               // not applied, so moderators reading the log don't think the member is muted.
-              ctx.logger.warn(
-                {
-                  err: String(err),
-                  guildId: input.guildId,
-                  caseId: created.id,
-                  caseNumber: created.caseNumber,
-                },
-                'enforcer: mute role could not be added; its case was closed as not applied',
-              );
-              await moderation
-                .reportCaseNotApplied(
+              // Nothing here may replace the role-add error the moderator needs to see.
+              try {
+                ctx.logger.warn(
+                  {
+                    err: String(err),
+                    guildId: input.guildId,
+                    caseId: created.id,
+                    caseNumber: created.caseNumber,
+                  },
+                  'enforcer: mute role could not be added; its case was closed as not applied',
+                );
+                // Worded as "not confirmed": a timeout can reject after Discord applied the role, and the
+                // closed case will never lift it, so a moderator should check rather than assume.
+                await moderation.reportCaseNotApplied(
                   created,
-                  'The mute role could not be added, so the member was not muted. This case was closed.',
-                )
-                .catch(() => undefined);
+                  'Discord did not confirm the mute role was added, so this case was closed and will not expire on its own. The member is most likely not muted; check their roles and remove the mute role by hand if it is there.',
+                );
+              } catch {
+                // Best-effort notice only.
+              }
               throw err;
             }
             caseId = created.id;
