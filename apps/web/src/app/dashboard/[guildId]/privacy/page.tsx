@@ -28,7 +28,12 @@ import { ErrorState } from '@/components/dashboard/error-state';
 import { ConfirmDialog } from '@/components/dashboard/confirm-dialog';
 import { ApiClientError } from '@/lib/dashboard/api';
 import { formatDateTime } from '@/lib/dashboard/format';
-import type { DataRequestDto, RetentionPolicyDto } from '@pavisie/types';
+import type { DataRequestDto } from '@pavisie/types';
+import {
+  hasRequiredRetentionDays,
+  toRetentionPatch,
+  type RetentionDraft,
+} from '@/lib/dashboard/privacy-retention';
 
 const STATUS_VARIANT: Record<DataRequestDto['status'], 'default' | 'success' | 'destructive' | 'secondary'> =
   {
@@ -39,9 +44,12 @@ const STATUS_VARIANT: Record<DataRequestDto['status'], 'default' | 'success' | '
     cancelled: 'secondary',
   };
 
-type RetentionDraft = Partial<Omit<RetentionPolicyDto, 'guildId' | 'updatedAt'>>;
-
-const RETENTION_FIELDS: { key: keyof RetentionDraft; label: string; hint: string }[] = [
+const RETENTION_FIELDS: {
+  key: keyof RetentionDraft;
+  label: string;
+  hint: string;
+  required?: boolean;
+}[] = [
   {
     key: 'moderationRetentionDays',
     label: 'Moderation cases',
@@ -51,16 +59,19 @@ const RETENTION_FIELDS: { key: keyof RetentionDraft; label: string; hint: string
     key: 'logRetentionDays',
     label: 'Log events',
     hint: 'Days to keep join/leave, edit/delete, and role-change log entries.',
+    required: true,
   },
   {
     key: 'ticketTranscriptRetentionDays',
     label: 'Ticket transcripts',
     hint: 'Days to keep closed ticket transcripts.',
+    required: true,
   },
   {
     key: 'automodEventRetentionDays',
     label: 'Automod events',
     hint: 'Days to keep automod trigger events, including dry-run logs.',
+    required: true,
   },
 ];
 
@@ -85,8 +96,8 @@ export default function PrivacyPage() {
   }
 
   function handleSaveRetention() {
-    if (!draft) return;
-    updateRetention.mutate(draft, {
+    if (!draft || !hasRequiredRetentionDays(draft)) return;
+    updateRetention.mutate(toRetentionPatch(draft), {
       onSuccess: () => toast({ title: 'Retention policy saved', variant: 'success' }),
       onError: (err) =>
         toast({
@@ -160,11 +171,16 @@ export default function PrivacyPage() {
               <>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   {RETENTION_FIELDS.map((field) => (
-                    <FormField key={field.key} label={field.label} hint={field.hint}>
+                    <FormField
+                      key={field.key}
+                      label={field.label}
+                      hint={field.hint}
+                      required={field.required}
+                    >
                       <Input
                         type="number"
                         min={1}
-                        placeholder="Indefinite"
+                        placeholder={field.required ? undefined : 'Indefinite'}
                         value={draft[field.key] ?? ''}
                         onChange={(e) =>
                           setField(field.key, e.target.value === '' ? null : Number(e.target.value))
@@ -173,7 +189,10 @@ export default function PrivacyPage() {
                     </FormField>
                   ))}
                 </div>
-                <Button onClick={handleSaveRetention} disabled={updateRetention.isPending}>
+                <Button
+                  onClick={handleSaveRetention}
+                  disabled={updateRetention.isPending || !hasRequiredRetentionDays(draft)}
+                >
                   {updateRetention.isPending ? 'Saving…' : 'Save policy'}
                 </Button>
               </>
