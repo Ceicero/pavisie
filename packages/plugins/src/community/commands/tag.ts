@@ -11,7 +11,7 @@ import {
   type Guild,
   type User,
 } from 'discord.js';
-import { AuditAction, hasStaffLevel, truncate } from '@pavisie/core';
+import { AuditAction, Cooldowns, hasStaffLevel, truncate } from '@pavisie/core';
 import type { Tag } from '@pavisie/database';
 import {
   assertStaffLevel,
@@ -47,6 +47,7 @@ import {
 export const TAG_MODAL_ACTION = 'tag-modal';
 export const TAG_DELETE_ACTION = 'tag-delete';
 const LIST_PAGE_SIZE = 15;
+const TAG_SHOW_COOLDOWN_SECONDS = 5;
 
 const TRIGGER_MODE_CHOICES: { name: string; value: TagTriggerModeValue }[] = [
   { name: 'None (turn the auto-responder off)', value: 'NONE' },
@@ -260,6 +261,23 @@ async function handleShow(c: CommandContext): Promise<void> {
   if (!tag) return;
   if (tag.staffOnly) {
     assertStaffLevel(c.staffLevel, 'helper', c.t);
+  }
+  // Members only. Disabled and missing tags already returned above, so those replies do not start the window.
+  // Helper+ is exempt. Taken before the post, the use counter, and any audit.
+  if (!hasStaffLevel(c.staffLevel, 'helper')) {
+    const result = await new Cooldowns(c.ctx.redis).take(
+      `tag-show:${c.guildId}:${c.interaction.user.id}`,
+      TAG_SHOW_COOLDOWN_SECONDS,
+    );
+    if (!result.ok) {
+      await c.interaction.reply({
+        embeds: [
+          errorEmbed(c.t('errors.cooldown', { seconds: Math.max(1, Math.ceil(result.retryAfterMs / 1000)) })),
+        ],
+        ephemeral: true,
+      });
+      return;
+    }
   }
   const ephemeral = c.interaction.options.getBoolean('ephemeral') ?? false;
   const rendered = renderTag(
