@@ -2,7 +2,7 @@ import type { PluginContext, PluginJob } from '../../sdk';
 import { ModerationServiceImpl } from '../service';
 import { liftTempBan, type BanCaseRow } from './ban-expiry';
 import { liftEnforcerMute } from './enforcer-mute';
-import { liftTimeoutForCase } from './expire';
+import { liftTimeoutForCase, markCaseExpired } from './expire';
 
 const SWEEP_BATCH = 100;
 /** Upper bound on pages per run, so one run stays bounded even with a large backlog. */
@@ -18,12 +18,12 @@ async function sweepRow(ctx: PluginContext, service: ModerationServiceImpl, row:
     if (row.type === 'TIMEOUT') {
       // Same rule as the expire job: never lift (or keep lifted) a newer timeout given since this case.
       await liftTimeoutForCase(ctx, row, `Timeout expired (case #${row.caseNumber}, caught by sweep)`);
-      await ctx.prisma.moderationCase.update({ where: { id: row.id }, data: { expiredAt: new Date() } });
+      await markCaseExpired(ctx, row.id);
     } else if (row.type === 'ROLE_ADD') {
       // Throws when the mute role could not be removed; the catch below then leaves the case active so
       // the next sweep tries again.
       await liftEnforcerMute(ctx, row, `Mute expired (case #${row.caseNumber}, caught by sweep)`);
-      await ctx.prisma.moderationCase.update({ where: { id: row.id }, data: { expiredAt: new Date() } });
+      await markCaseExpired(ctx, row.id);
     } else {
       const result = await liftTempBan(
         ctx,
@@ -33,7 +33,7 @@ async function sweepRow(ctx: PluginContext, service: ModerationServiceImpl, row:
       );
       // unban() already marks BAN cases expired; otherwise only this case is closed.
       if (result !== 'lifted') {
-        await ctx.prisma.moderationCase.update({ where: { id: row.id }, data: { expiredAt: new Date() } });
+        await markCaseExpired(ctx, row.id);
       }
     }
   } catch (err) {

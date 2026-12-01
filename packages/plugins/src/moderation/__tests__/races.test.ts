@@ -181,9 +181,12 @@ function timeoutHarness(guildId: string, options: { memberTimeoutEndsAt: number;
       moderationCase: {
         findUnique: async () => row,
         findMany: async () => (row.expiredAt ? [] : [row]),
-        update: async (args: unknown) => {
+        updateMany: async (args: unknown) => {
+          // Honour the where clause as written, like the database would: only a conditional write is a no-op.
+          const { where } = args as { where: { id: string; expiredAt?: null } };
+          if (where.id !== row.id || ('expiredAt' in where && row.expiredAt !== null)) return { count: 0 };
           row.expiredAt = new Date();
-          return { ...row, ...(args as { data: Row }).data };
+          return { count: 1 };
         },
       },
     },
@@ -398,9 +401,12 @@ describe('review follow-ups', () => {
             caseNumber: 5,
             expiresAt: new Date(now + 30 * 60_000),
           }),
-          update: async () => {
+          updateMany: async (args: unknown) => {
+            // Honour the where clause as written, like the database would: only a conditional write is a no-op.
+            const { where } = args as { where: { id: string; expiredAt?: null } };
+            if (where.id !== row.id || ('expiredAt' in where && row.expiredAt !== null)) return { count: 0 };
             row.expiredAt = new Date();
-            return row;
+            return { count: 1 };
           },
         },
       },
@@ -424,14 +430,12 @@ describe('review follow-ups', () => {
     const h = appealHarness('appeal-lease-token', { dmGate: dm.wait });
     const key = 'pavisie:moderation:appeal-sync-lock:appeal-lease-token';
     const { redis } = createTestContext();
-    const decision = h
-      .service()
-      .decideAppeal({
-        guildId: 'g-appeal',
-        appealId: 'appeal-lease-token',
-        reviewerId: 'mod-a',
-        accept: false,
-      });
+    const decision = h.service().decideAppeal({
+      guildId: 'g-appeal',
+      appealId: 'appeal-lease-token',
+      reviewerId: 'mod-a',
+      accept: false,
+    });
     // Wait until the first holder has the lease and is stuck on its DM.
     await vi.waitFor(async () => expect(await redis.get(key)).not.toBeNull());
 
