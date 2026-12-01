@@ -1,5 +1,9 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatInputCommandInteraction, EmbedBuilder } from 'discord.js';
+import RedisMock from 'ioredis-mock';
+import type Redis from 'ioredis';
+import { redisKey, t as coreT } from '@pavisie/core';
+import type { StaffLevel } from '@pavisie/types';
 import { createTestContext, type TestContextOverrides } from '../../sdk/testing';
 import type { CommandContext } from '../../sdk';
 import { command as tagCommand } from '../commands/tag';
@@ -68,8 +72,7 @@ function buildTriggerContext(tag: typeof tagRow, opts: TriggerOptions, overrides
         if (name === 'phrase') return opts.phrase ?? null;
         return null;
       },
-      getChannel: (name: string) =>
-        name === 'channel' && opts.channelId ? { id: opts.channelId } : null,
+      getChannel: (name: string) => (name === 'channel' && opts.channelId ? { id: opts.channelId } : null),
     },
     reply: vi.fn(async (payload: { embeds?: EmbedBuilder[]; ephemeral?: boolean }) => {
       replies.push(payload);
@@ -109,6 +112,110 @@ function firstReplyText(replies: { embeds?: EmbedBuilder[] }[]): string {
   return replies[0]?.embeds?.[0]?.data.description ?? '';
 }
 
+/** Plugin bundle first, then core — the same fallback `registerPluginLocales` uses for `c.t`. */
+function commandT(key: string, vars?: Record<string, string | number>): string {
+  const viaPlugin = realT(key, vars);
+  if (viaPlugin !== key) return viaPlugin;
+  return coreT(key, vars);
+}
+
+function showCooldownKey(guildId: string, userId: string): string {
+  return redisKey('cooldown', `tag-show:${guildId}:${userId}`);
+}
+
+interface ShowReply {
+  content?: string;
+  embeds?: EmbedBuilder[];
+  ephemeral?: boolean;
+}
+
+function buildShowContext(opts: {
+  guildId?: string;
+  userId?: string;
+  staffLevel?: StaffLevel;
+  /** `null` looks the tag up as missing. Defaults to the public `rules` tag. */
+  tag?: typeof tagRow | null;
+  tagsEnabled?: boolean;
+  redis?: Redis;
+}) {
+  const guildId = opts.guildId ?? GUILD_ID;
+  const userId = opts.userId ?? 'member-1';
+  const replies: ShowReply[] = [];
+  const updates: unknown[] = [];
+  const audits: unknown[] = [];
+  const tag = opts.tag === undefined ? { ...tagRow, guildId } : opts.tag;
+  const cfg = configSchema.parse({ tags: { enabled: opts.tagsEnabled ?? true, triggersEnabled: true } });
+
+  const interaction = {
+    user: { id: userId, username: 'ada', tag: 'ada' },
+    guild: { id: guildId, name: 'Test', memberCount: 3 },
+    replied: false,
+    deferred: false,
+    options: {
+      getSubcommand: () => 'show',
+      getString: (name: string, required?: boolean) => {
+        if (name === 'name') return 'rules';
+        if (required) throw new Error(`missing string ${name}`);
+        return null;
+      },
+      getBoolean: () => null,
+    },
+    reply: vi.fn(async (payload: ShowReply) => {
+      replies.push(payload);
+    }),
+  };
+
+  const { ctx } = createTestContext({
+    config: cfg,
+    prismaOverrides: {
+      tag: {
+        findUnique: async () => tag,
+        update: async (args: unknown) => {
+          updates.push(args);
+          return { ...(tag ?? tagRow), guildId };
+        },
+      },
+    },
+    overrides: {
+      ...(opts.redis ? { redis: opts.redis } : {}),
+      audit: async (entry) => {
+        audits.push(entry);
+      },
+    },
+  });
+
+  const c: CommandContext = {
+    interaction: interaction as unknown as ChatInputCommandInteraction<'cached'>,
+    ctx,
+    guildId,
+    staffLevel: opts.staffLevel ?? 'member',
+    locale: 'en-US' as never,
+    t: commandT,
+    config: async <T>() => cfg as T,
+  };
+
+  return { c, replies, updates, audits, redis: ctx.redis };
+}
+
+function expectTagPosted(replies: ShowReply[], updates: unknown[]): void {
+  expect(replies).toHaveLength(1);
+  expect(replies[0]?.content).toBe('Read the rules');
+  expect(replies[0]?.ephemeral).toBe(false);
+  expect(updates).toEqual([{ where: { id: 'tag1' }, data: { uses: { increment: 1 } } }]);
+}
+
+function expectCooldownBlocked(replies: ShowReply[], updates: unknown[], audits: unknown[]): void {
+  expect(replies).toHaveLength(1);
+  expect(replies[0]?.ephemeral).toBe(true);
+  expect(replies[0]?.content).toBeUndefined();
+  expect(updates).toHaveLength(0);
+  expect(audits).toHaveLength(0);
+  const description = firstReplyText(replies);
+  const seconds = Number(/Try again in (\d+)s/.exec(description)?.[1]);
+  expect(description).toBe(`❌ ${coreT('errors.cooldown', { seconds })}`);
+  expect(description).not.toContain('Read the rules');
+}
+
 describe('/tag trigger — staff-only guard', () => {
   it('refuses to set a trigger on a staff-only tag, with a localized error, and never writes', async () => {
     const staffOnlyTag = { ...tagRow, staffOnly: true };
@@ -146,5 +253,101 @@ describe('/tag trigger — staff-only guard', () => {
     expect(updates).toHaveLength(1);
     expect((updates[0] as { data: { triggerMode: string } }).data.triggerMode).toBe('CONTAINS');
     expect(replies[0]?.ephemeral).toBe(true);
+  });
+});
+
+describe('/tag show — per-user cooldown', () => {
+  // ioredis-mock shares one in-memory dataset across instances, so each case starts from an empty store.
+  beforeEach(async () => {
+    await new RedisMock().flushall();
+  });
+
+  it('posts the first show and blocks a second by the same user in the same guild', async () => {
+    const first = buildShowContext({ userId: 'member-repeat', guildId: GUILD_ID });
+    await tagCommand.execute(first.c);
+    expectTagPosted(first.replies, first.updates);
+    expect(await first.redis.exists(showCooldownKey(GUILD_ID, 'member-repeat'))).toBe(1);
+
+    const second = buildShowContext({
+      userId: 'member-repeat',
+      guildId: GUILD_ID,
+      redis: first.redis,
+    });
+    await tagCommand.execute(second.c);
+    expectCooldownBlocked(second.replies, second.updates, second.audits);
+  });
+
+  it('does not block a different user in the same guild', async () => {
+    const first = buildShowContext({ userId: 'member-a', guildId: GUILD_ID });
+    await tagCommand.execute(first.c);
+    const other = buildShowContext({ userId: 'member-b', guildId: GUILD_ID, redis: first.redis });
+    await tagCommand.execute(other.c);
+
+    expectTagPosted(first.replies, first.updates);
+    expectTagPosted(other.replies, other.updates);
+  });
+
+  it('does not block the same user in a different guild', async () => {
+    const first = buildShowContext({ userId: 'member-guild', guildId: 'guild-a' });
+    await tagCommand.execute(first.c);
+    const otherGuild = buildShowContext({
+      userId: 'member-guild',
+      guildId: 'guild-b',
+      redis: first.redis,
+    });
+    await tagCommand.execute(otherGuild.c);
+
+    expectTagPosted(first.replies, first.updates);
+    expectTagPosted(otherGuild.replies, otherGuild.updates);
+    expect(await first.redis.exists(showCooldownKey('guild-a', 'member-guild'))).toBe(1);
+    expect(await first.redis.exists(showCooldownKey('guild-b', 'member-guild'))).toBe(1);
+  });
+
+  it.each(['helper', 'moderator', 'admin', 'owner'] as const)(
+    'does not apply the cooldown to %s staff',
+    async (staffLevel) => {
+      const userId = `staff-${staffLevel}`;
+      const first = buildShowContext({ userId, staffLevel });
+      await tagCommand.execute(first.c);
+      const second = buildShowContext({ userId, staffLevel, redis: first.redis });
+      await tagCommand.execute(second.c);
+
+      expectTagPosted(first.replies, first.updates);
+      expectTagPosted(second.replies, second.updates);
+      expect(await first.redis.exists(showCooldownKey(GUILD_ID, userId))).toBe(0);
+    },
+  );
+
+  it('does not consume the cooldown when the tag does not exist', async () => {
+    const userId = 'member-missing';
+    const missing = buildShowContext({ userId, tag: null });
+    await tagCommand.execute(missing.c);
+
+    expect(missing.replies).toHaveLength(1);
+    expect(missing.replies[0]?.ephemeral).toBe(true);
+    expect(firstReplyText(missing.replies)).toContain(realT('tag.notFound', { name: 'rules' }));
+    expect(missing.updates).toHaveLength(0);
+    expect(missing.audits).toHaveLength(0);
+    expect(await missing.redis.exists(showCooldownKey(GUILD_ID, userId))).toBe(0);
+
+    const found = buildShowContext({ userId, redis: missing.redis });
+    await tagCommand.execute(found.c);
+    expectTagPosted(found.replies, found.updates);
+  });
+
+  it('does not consume the cooldown when tags are disabled', async () => {
+    const userId = 'member-disabled';
+    const disabled = buildShowContext({ userId, tagsEnabled: false });
+    await tagCommand.execute(disabled.c);
+
+    expect(disabled.replies).toHaveLength(1);
+    expect(disabled.replies[0]?.ephemeral).toBe(true);
+    expect(firstReplyText(disabled.replies)).toContain(realT('tag.disabled'));
+    expect(disabled.updates).toHaveLength(0);
+    expect(await disabled.redis.exists(showCooldownKey(GUILD_ID, userId))).toBe(0);
+
+    const enabled = buildShowContext({ userId, redis: disabled.redis });
+    await tagCommand.execute(enabled.c);
+    expectTagPosted(enabled.replies, enabled.updates);
   });
 });
