@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   ChannelType,
   PermissionFlagsBits,
+  type EmbedBuilder,
   type Guild,
   type GuildMember,
   type GuildTextBasedChannel,
@@ -43,6 +44,7 @@ import {
   buildAppealEmbed,
   buildCaseDmEmbed,
   buildCaseLogEmbed,
+  buildCaseNotAppliedEmbed,
   caseTypeLabel,
 } from './embeds';
 import type { EscalationRule, ModerationConfig } from './manifest';
@@ -331,12 +333,46 @@ export class ModerationServiceImpl implements ModerationService {
   // ---------------------------------------------------------------------
 
   private async postModLog(row: ModerationCase): Promise<void> {
-    const channelId = await this.resolveModLogChannelId(row.guildId);
+    await this.postModLogEmbed(row.guildId, buildCaseLogEmbed(row));
+  }
+
+  private async postModLogEmbed(guildId: string, embed: EmbedBuilder): Promise<void> {
+    const channelId = await this.resolveModLogChannelId(guildId);
     if (!channelId) return;
-    const guild = await this.fetchGuild(row.guildId);
+    const guild = await this.fetchGuild(guildId);
     const channel = await resolveTextChannel(guild, channelId);
     if (!channel) return;
-    await channel.send({ embeds: [buildCaseLogEmbed(row)] });
+    await channel.send({ embeds: [embed] });
+  }
+
+  /**
+   * `createCase` posts the case to the mod log and the logging plugin before the caller applies the action on
+   * Discord (the Enforcer's mute records its case first so a crash can never leave an unrecorded mute). When
+   * that action then fails, both channels would otherwise keep showing a mute that never happened. This posts
+   * a follow-up to each, pointing back at the case number. Best-effort, like the original posts: it never throws.
+   */
+  async reportCaseNotApplied(row: ModerationCase, detail: string): Promise<void> {
+    await this.postModLogEmbed(row.guildId, buildCaseNotAppliedEmbed(row, detail)).catch((err: unknown) =>
+      this.ctx.logger.warn(
+        { err: String(err), caseId: row.id },
+        'moderation: failed to post not-applied mod-log embed',
+      ),
+    );
+
+    const logging = this.ctx.services.get('logging');
+    if (logging) {
+      await logging
+        .log(row.guildId, 'moderation.action', {
+          actorId: row.moderatorId,
+          targetId: row.targetId,
+          title: `Case #${row.caseNumber} — Not applied`,
+          description: detail,
+          fields: [{ name: 'Type', value: row.type, inline: true }],
+        })
+        .catch((err: unknown) =>
+          this.ctx.logger.warn({ err: String(err) }, 'moderation: logging.log failed'),
+        );
+    }
   }
 
   /** Sends a case DM to a live `User` object (must be fetched before removing them from the guild, for kick/ban). */

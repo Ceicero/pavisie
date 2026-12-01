@@ -110,6 +110,7 @@ function fakeModeration(): ModerationService {
     getCaseByNumber: async () => null,
     exportCases: async () => ({ csv: '', count: 0 }),
     withBanLease: async <T>(_guildId: string, _userId: string, fn: () => Promise<T>) => fn(),
+    reportCaseNotApplied: async () => undefined,
   };
 }
 
@@ -515,6 +516,79 @@ describe('EnforcerService.decide — Discord action failures are not swallowed',
     expect(closeCase).toHaveBeenCalledWith({
       where: { id: 'case-1', expiredAt: null },
       data: { expiredAt: expect.any(Date) },
+    });
+  });
+
+  describe('MUTE role-add failure reporting', () => {
+    function muteHarness(opts: { roleAddFails: boolean; reportRejects?: boolean }) {
+      const order: string[] = [];
+      const record = baseRecord({ userId: 'member-1' });
+      const prisma = makeFakePrisma(record);
+      const closeCase = vi.fn(async () => {
+        order.push('case.close');
+        return { count: 1 };
+      });
+      (prisma as unknown as { moderationCase: { updateMany: typeof closeCase } }).moderationCase.updateMany =
+        closeCase;
+      const client = fakeClientWithMembers({
+        'mod-1': { highestRolePosition: 50 },
+        'member-1': {
+          highestRolePosition: 5,
+          addRole: opts.roleAddFails ? () => Promise.reject(new Error('Missing Access')) : async () => {},
+        },
+      });
+      const { ctx } = createTestContext({
+        config: defaultConfig({ muteRoleId: 'role-1' }),
+        overrides: { prisma, client },
+      });
+      const createdRow = { id: 'case-1', caseNumber: 1 };
+      const createCase = vi.fn(async () => createdRow as never);
+      const reportCaseNotApplied = vi.fn(async () => {
+        order.push('report');
+        if (opts.reportRejects) throw new Error('mod log exploded');
+      });
+      ctx.services.register('moderation', { ...fakeModeration(), createCase, reportCaseNotApplied });
+      const decide = () =>
+        createEnforcerService(ctx).decide({
+          guildId: 'g1',
+          recordId: 'rec-1',
+          decision: 'MUTE',
+          moderatorId: 'mod-1',
+          source: 'bot',
+        });
+      return { decide, order, createdRow, reportCaseNotApplied };
+    }
+
+    it('reports the case as not applied, after closing it, and still propagates the role-add error', async () => {
+      const { decide, order, createdRow, reportCaseNotApplied } = muteHarness({ roleAddFails: true });
+
+      await expect(decide()).rejects.toThrow(/Missing Access/);
+
+      expect(reportCaseNotApplied).toHaveBeenCalledTimes(1);
+      expect(reportCaseNotApplied).toHaveBeenCalledWith(createdRow, expect.stringMatching(/not muted/i));
+      expect(order).toEqual(['case.close', 'report']);
+    });
+
+    it('still rejects with the original role-add error when the report itself fails', async () => {
+      const { decide, reportCaseNotApplied } = muteHarness({ roleAddFails: true, reportRejects: true });
+
+      const failure = await decide().then(
+        () => null,
+        (err: unknown) => err,
+      );
+
+      expect(reportCaseNotApplied).toHaveBeenCalledTimes(1);
+      expect(failure).toBeInstanceOf(Error);
+      expect((failure as Error).message).toMatch(/Missing Access/);
+      expect((failure as Error).message).not.toMatch(/mod log exploded/);
+    });
+
+    it('does not report anything when the mute succeeds', async () => {
+      const { decide, reportCaseNotApplied } = muteHarness({ roleAddFails: false });
+
+      await decide();
+
+      expect(reportCaseNotApplied).not.toHaveBeenCalled();
     });
   });
 

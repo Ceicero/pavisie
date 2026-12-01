@@ -99,6 +99,12 @@ export interface ModerationService {
     fn: () => Promise<T>,
     opts?: { waitMs?: number; failOpen?: boolean },
   ): Promise<T>;
+  /**
+   * Posts a "not applied" follow-up to the mod log for a case that `createCase` already announced but whose
+   * Discord action then failed, so the log does not show an action that never happened. `detail` says what
+   * failed. Best-effort: it never throws. The caller is responsible for closing the case.
+   */
+  reportCaseNotApplied(row: ModerationCase, detail: string): Promise<void>;
 }
 
 /** Log event kinds the `logging` plugin routes to configured channels (ARCHITECTURE.md §7.5). */

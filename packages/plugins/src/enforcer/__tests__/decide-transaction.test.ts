@@ -129,6 +129,7 @@ function fakeModeration(): ModerationService {
     getCaseByNumber: async () => null,
     exportCases: async () => ({ csv: '', count: 0 }),
     withBanLease: async <T>(_guildId: string, _userId: string, fn: () => Promise<T>) => fn(),
+    reportCaseNotApplied: async () => undefined,
   };
 }
 

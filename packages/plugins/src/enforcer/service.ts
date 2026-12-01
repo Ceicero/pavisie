@@ -808,6 +808,23 @@ export function createEnforcerService(ctx: PluginContext): EnforcerService {
               await ctx.prisma.moderationCase
                 .updateMany({ where: { id: created.id, expiredAt: null }, data: { expiredAt: new Date() } })
                 .catch(() => undefined);
+              // `createCase` has already posted this case to the mod log as a mute. Say there that it was
+              // not applied, so moderators reading the log don't think the member is muted.
+              ctx.logger.warn(
+                {
+                  err: String(err),
+                  guildId: input.guildId,
+                  caseId: created.id,
+                  caseNumber: created.caseNumber,
+                },
+                'enforcer: mute role could not be added; its case was closed as not applied',
+              );
+              await moderation
+                .reportCaseNotApplied(
+                  created,
+                  'The mute role could not be added, so the member was not muted. This case was closed.',
+                )
+                .catch(() => undefined);
               throw err;
             }
             caseId = created.id;
