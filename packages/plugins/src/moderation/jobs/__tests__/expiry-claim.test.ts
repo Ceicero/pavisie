@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Job } from 'bullmq';
 import { createTestContext } from '../../../sdk/testing';
 import { expireJob } from '../expire';
-import { expiryClaimKey } from '../expiry-claim';
+import { expiryClaimKey, withExpiryClaim } from '../expiry-claim';
 import { sweepJob } from '../sweep';
 
 const GUILD_ID = '111111111111111111';
@@ -262,5 +262,29 @@ describe('expiry claim: the expire job and the sweep overlapping on one temp ban
 
     expect(world.removeCalls).toEqual([]);
     expect(await world.ctx.redis.get(expiryClaimKey(CASE_ID))).toBe('someone-else');
+  });
+
+  it('renews the claim while a slow lift runs, so a second runner cannot join it', async () => {
+    const world = buildWorld();
+    let secondRunner: Awaited<ReturnType<typeof withExpiryClaim>> | undefined;
+    const lifts: string[] = [];
+
+    await withExpiryClaim(
+      world.ctx,
+      CASE_ID,
+      async () => {
+        lifts.push('first');
+        // The lift outlives the claim's 60ms lifetime; the second runner arrives after that.
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        secondRunner = await withExpiryClaim(world.ctx, CASE_ID, async () => lifts.push('second'), {
+          ttlMs: 60,
+        });
+      },
+      { ttlMs: 60 },
+    );
+
+    expect(lifts).toEqual(['first']);
+    expect(secondRunner).toEqual({ ran: false, reason: 'claimed' });
+    expect(await world.ctx.redis.get(expiryClaimKey(CASE_ID))).toBeNull();
   });
 });

@@ -3,11 +3,17 @@ import { redisKey } from '@pavisie/core';
 import type { PluginContext } from '../../sdk';
 
 /**
- * Long enough for one lift: a ban lift holds the 30s ban lease and can wait on Discord rate limits. If a holder
- * dies mid-lift, the case is still open (it is only closed after a successful lift), so the next expire retry or
- * sweep picks it up once this runs out.
+ * How long a claim lasts without being renewed. A live holder renews it every third of this while its lift runs
+ * (a lift can wait on Discord rate limits), so it only runs out when the holder has died. The case is still open
+ * then (it is only closed after a successful lift), and the next expire retry or sweep picks it up.
  */
 export const EXPIRY_CLAIM_TTL_MS = 120_000;
+
+/** Extends the claim only while `ARGV[1]` (this runner's token) still holds it. */
+const RENEW_CLAIM_SCRIPT = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('PEXPIRE', KEYS[1], ARGV[2]) end
+return 0
+`;
 
 const RELEASE_CLAIM_SCRIPT = `
 if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end
@@ -40,11 +46,21 @@ export async function withExpiryClaim<T>(
   ctx: PluginContext,
   caseId: string,
   lift: () => Promise<T>,
+  options: { ttlMs?: number } = {},
 ): Promise<ExpiryClaimResult<T>> {
+  const ttlMs = options.ttlMs ?? EXPIRY_CLAIM_TTL_MS;
   const key = expiryClaimKey(caseId);
   const token = randomUUID();
-  const acquired = await ctx.redis.set(key, token, 'PX', EXPIRY_CLAIM_TTL_MS, 'NX');
+  const acquired = await ctx.redis.set(key, token, 'PX', ttlMs, 'NX');
   if (acquired !== 'OK') return { ran: false, reason: 'claimed' };
+  // Keep the claim alive while the lift runs, so a slow lift is never joined by a second runner.
+  const heartbeat = setInterval(
+    () => {
+      void ctx.redis.eval(RENEW_CLAIM_SCRIPT, 1, key, token, String(ttlMs)).catch(() => undefined);
+    },
+    Math.max(1, Math.floor(ttlMs / 3)),
+  );
+  heartbeat.unref?.();
   try {
     const current = await ctx.prisma.moderationCase.findUnique({
       where: { id: caseId },
@@ -53,6 +69,7 @@ export async function withExpiryClaim<T>(
     if (!current || current.expiredAt || current.deletedAt) return { ran: false, reason: 'closed' };
     return { ran: true, value: await lift() };
   } finally {
+    clearInterval(heartbeat);
     await ctx.redis.eval(RELEASE_CLAIM_SCRIPT, 1, key, token).catch(() => undefined);
   }
 }
