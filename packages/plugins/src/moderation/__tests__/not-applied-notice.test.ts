@@ -98,6 +98,21 @@ describe('ModerationService.reportCaseNotApplied', () => {
     );
   });
 
+  it('sanitizes the detail in the logging entry the same way as in the embed', async () => {
+    const { service, log } = harness();
+    const detail = 'Failed for @everyone and <@&123456789012345678>\nsee [help](https://example.com)';
+
+    await service.reportCaseNotApplied(caseRow(), detail);
+
+    // `sanitizeEmbedText` strips mentions to a placeholder and leaves links and newlines alone.
+    const expected = 'Failed for [mention] and [mention]\nsee [help](https://example.com)';
+    expect(log).toHaveBeenCalledWith(
+      GUILD_ID,
+      'moderation.action',
+      expect.objectContaining({ description: expected }),
+    );
+  });
+
   it('does not send or throw without a mod-log channel, but still logs', async () => {
     const { service, sent, log } = harness({ modLogChannelId: null });
 

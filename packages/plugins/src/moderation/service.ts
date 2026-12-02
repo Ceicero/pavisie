@@ -8,7 +8,16 @@ import {
   type GuildTextBasedChannel,
   type User,
 } from 'discord.js';
-import { AppError, AuditAction, NotFoundError, PermissionError, ValidationError, redisKey } from '@pavisie/core';
+import {
+  AppError,
+  AuditAction,
+  EMBED_LIMITS,
+  NotFoundError,
+  PermissionError,
+  ValidationError,
+  redisKey,
+  sanitizeEmbedText,
+} from '@pavisie/core';
 import {
   nextCaseNumber,
   withNextCaseNumber,
@@ -368,7 +377,7 @@ export class ModerationServiceImpl implements ModerationService {
           actorId: row.moderatorId,
           targetId: row.targetId,
           title: `Case #${row.caseNumber} — Not applied`,
-          description: detail,
+          description: sanitizeEmbedText(detail, EMBED_LIMITS.description),
           fields: [{ name: 'Type', value: row.type, inline: true }],
         });
       }
