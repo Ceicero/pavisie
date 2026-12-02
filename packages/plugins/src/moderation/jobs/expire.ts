@@ -2,6 +2,7 @@ import type { PluginContext, PluginJob } from '../../sdk';
 import { ModerationServiceImpl } from '../service';
 import { liftTempBan } from './ban-expiry';
 import { liftEnforcerMute } from './enforcer-mute';
+import { withExpiryClaim } from './expiry-claim';
 
 export interface ExpireJobData {
   caseId: string;
@@ -93,40 +94,50 @@ export const expireJob: PluginJob<ExpireJobData> = {
     if (!row || row.expiredAt || row.deletedAt) return;
 
     const service = new ModerationServiceImpl(ctx);
-    // A failed temp-ban lift must leave the case active so the job's retry (or a later run) can try again;
-    // only mark it expired once the ban is actually gone.
-    let markExpired = true;
-    try {
-      if (row.type === 'TIMEOUT') {
-        await liftTimeoutForCase(ctx, row, `Timeout expired (case #${row.caseNumber})`);
-      } else if (row.type === 'BAN') {
-        try {
-          const result = await liftTempBan(
-            ctx,
-            service,
-            row,
-            `Temporary ban expired (case #${row.caseNumber})`,
-          );
-          // unban() already marks BAN cases expired; otherwise (superseded / already lifted) only this case is closed.
-          if (result === 'lifted') return;
-        } catch (err) {
-          markExpired = false;
-          throw err;
+    // One lift per case at a time, and none once the case is closed: the sweep can reach this case too. If the
+    // sweep holds the claim it is lifting this case now, and its own retry rule covers a failure.
+    const claim = await withExpiryClaim(ctx, row.id, async () => {
+      // A failed temp-ban lift must leave the case active so the job's retry (or a later run) can try again;
+      // only mark it expired once the ban is actually gone.
+      let markExpired = true;
+      try {
+        if (row.type === 'TIMEOUT') {
+          await liftTimeoutForCase(ctx, row, `Timeout expired (case #${row.caseNumber})`);
+        } else if (row.type === 'BAN') {
+          try {
+            const result = await liftTempBan(
+              ctx,
+              service,
+              row,
+              `Temporary ban expired (case #${row.caseNumber})`,
+            );
+            // unban() already marks BAN cases expired; otherwise (superseded / already lifted) only this case is closed.
+            if (result === 'lifted') return;
+          } catch (err) {
+            markExpired = false;
+            throw err;
+          }
+        } else if (row.type === 'ROLE_ADD') {
+          try {
+            await liftEnforcerMute(ctx, row, `Mute expired (case #${row.caseNumber})`);
+          } catch (err) {
+            // The mute role is still on the member. Leave the case active so the job retry (or the sweep) can
+            // lift the mute instead of leaving the member muted indefinitely.
+            markExpired = false;
+            throw err;
+          }
         }
-      } else if (row.type === 'ROLE_ADD') {
-        try {
-          await liftEnforcerMute(ctx, row, `Mute expired (case #${row.caseNumber})`);
-        } catch (err) {
-          // The mute role is still on the member. Leave the case active so the job retry (or the sweep) can
-          // lift the mute instead of leaving the member muted indefinitely.
-          markExpired = false;
-          throw err;
+      } finally {
+        if (markExpired) {
+          await markCaseExpired(ctx, row.id).catch(() => undefined);
         }
       }
-    } finally {
-      if (markExpired) {
-        await markCaseExpired(ctx, row.id).catch(() => undefined);
-      }
+    });
+    if (!claim.ran) {
+      ctx.logger.info(
+        { caseId: row.id, reason: claim.reason },
+        'moderation: expire skipped a case another run is handling',
+      );
     }
   },
 };
