@@ -84,6 +84,89 @@ async function setUp(store: ReturnType<typeof retentionStore>, guilds = [GUILD_I
   return { app, headers, prismaCalls };
 }
 
+/**
+ * A stateful stand-in for several guilds' `DataRetentionPolicy` rows at once, keyed by the `where.guildId` the
+ * route passes. Unlike `retentionStore` it honours that scope, so a query that dropped or hard-coded the guildId
+ * would read or write the wrong guild's row and a cross-guild test would see it.
+ */
+function multiGuildRetentionStore(initial: Record<string, Partial<PolicyRow>>) {
+  const rows = new Map<string, PolicyRow>();
+  for (const [guildId, over] of Object.entries(initial)) {
+    rows.set(guildId, {
+      id: `policy-${guildId}`,
+      guildId,
+      ...defaultRetentionPolicy,
+      updatedBy: null,
+      createdAt: new Date('2026-01-01T00:00:00Z'),
+      updatedAt: new Date('2026-01-01T00:00:00Z'),
+      ...over,
+    });
+  }
+  const updates: { guildId: string; data: Record<string, unknown> }[] = [];
+  return {
+    rows,
+    updates,
+    /** Serialised row, for byte-for-byte comparisons. */
+    snapshot: (guildId: string) => JSON.stringify(rows.get(guildId)),
+    delegate: {
+      upsert: async (...callArgs: unknown[]) => {
+        const args = callArgs[0] as { where: { guildId: string }; create: Record<string, unknown> };
+        let row = rows.get(args.where.guildId);
+        if (!row) {
+          row = {
+            id: 'policy-new',
+            updatedBy: null,
+            createdAt: new Date('2026-02-01T00:00:00Z'),
+            updatedAt: new Date('2026-02-01T00:00:00Z'),
+            ...(args.create as typeof defaultRetentionPolicy & { guildId: string }),
+          };
+          rows.set(args.where.guildId, row);
+        }
+        return { ...row };
+      },
+      update: async (...callArgs: unknown[]) => {
+        const args = callArgs[0] as { where: { guildId: string }; data: Record<string, unknown> };
+        const row = rows.get(args.where.guildId);
+        if (!row) throw new Error('update before upsert');
+        updates.push({ guildId: args.where.guildId, data: args.data });
+        const next = {
+          ...row,
+          ...(args.data as Partial<PolicyRow>),
+          updatedAt: new Date('2026-03-01T00:00:00Z'),
+        };
+        rows.set(args.where.guildId, next);
+        return { ...next };
+      },
+    },
+  };
+}
+
+/** Like `setUp`, but with an explicit guild list (so a user can be a member without manage rights). */
+async function setUpMulti(
+  store: ReturnType<typeof multiGuildRetentionStore>,
+  guilds: { id: string; owner: boolean; permissions: string }[],
+) {
+  const { app, redis } = await buildTestApp({
+    guild: {
+      findUnique: async (...callArgs: unknown[]) => ({
+        id: (callArgs[0] as { where: { id: string } }).where.id,
+        botPresent: true,
+      }),
+    },
+    dataRetentionPolicy: store.delegate,
+  });
+  const { cookieHeader, session } = await loginAs(app, redis, { userId: USER_ID });
+  await seedUserGuilds(redis, USER_ID, guilds);
+  const headers = {
+    cookie: cookieHeader,
+    origin: 'http://localhost:3000',
+    'x-csrf-token': session.csrfToken,
+  };
+  return { app, headers };
+}
+
+const urlFor = (guildId: string) => `/guilds/${guildId}/privacy/retention`;
+
 describe('GET /guilds/:guildId/privacy/retention', () => {
   it('creates the schema-default policy for a guild that has none and maps it onto the DTO keys', async () => {
     const store = retentionStore(null);
@@ -104,6 +187,47 @@ describe('GET /guilds/:guildId/privacy/retention', () => {
       updatedAt: '2026-02-01T00:00:00.000Z',
     });
     expect(store.row?.guildId).toBe(GUILD_ID);
+    await app.close();
+  });
+
+  it('401s without a session', async () => {
+    const store = retentionStore({});
+    const { app } = await setUp(store);
+
+    const res = await app.inject({ method: 'GET', url: URL });
+
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).not.toHaveProperty('auditLogRetentionDays');
+    await app.close();
+  });
+
+  it('403s for a user who cannot manage this guild, and returns no policy', async () => {
+    const store = retentionStore({ logEventDays: 33 });
+    const { app, headers } = await setUp(store, [OTHER_GUILD_ID]);
+
+    const res = await app.inject({ method: 'GET', url: URL, headers });
+
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).not.toHaveProperty('logRetentionDays');
+    expect(res.body).not.toContain('33');
+    await app.close();
+  });
+
+  it('403s for a member of this guild who lacks manage permission', async () => {
+    const store = retentionStore({ logEventDays: 33 });
+    const { app, redis, prismaCalls } = await buildTestApp({
+      guild: { findUnique: async () => ({ id: GUILD_ID, botPresent: true }) },
+      dataRetentionPolicy: store.delegate,
+    });
+    const { cookieHeader } = await loginAs(app, redis, { userId: USER_ID });
+    // In the guild, but only SEND_MESSAGES (0x800): no MANAGE_GUILD, no ADMINISTRATOR, not the owner.
+    await seedUserGuilds(redis, USER_ID, [{ id: GUILD_ID, owner: false, permissions: '2048' }]);
+
+    const res = await app.inject({ method: 'GET', url: URL, headers: { cookie: cookieHeader } });
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body).not.toContain('33');
+    expect(prismaCalls.some((c) => c.model === 'dataRetentionPolicy')).toBe(false);
     await app.close();
   });
 });
@@ -297,6 +421,100 @@ describe('PUT /guilds/:guildId/privacy/retention', () => {
 
     expect(res.statusCode).toBe(403);
     expect(store.updates).toEqual([]);
+    await app.close();
+  });
+});
+
+describe('retention policy is scoped to the guild in the URL', () => {
+  const GUILD_A = '111111111111111111';
+  const GUILD_B = '222222222222222222';
+  // A is managed by the caller; B is a guild they have no rights in. Distinct values everywhere so a read or
+  // write that hit the wrong row shows up as a wrong number.
+  const seed = () =>
+    multiGuildRetentionStore({
+      [GUILD_A]: { auditLogDays: 101, logEventDays: 102, moderationCaseDays: 103, analyticsDays: 104 },
+      [GUILD_B]: { auditLogDays: 201, logEventDays: 202, moderationCaseDays: 203, analyticsDays: 204 },
+    });
+  const managesOnlyA = [{ id: GUILD_A, owner: false, permissions: '32' }]; // MANAGE_GUILD (0x20)
+
+  it("GET for the guild the user manages returns that guild's values, not another guild's", async () => {
+    const store = seed();
+    const { app, headers } = await setUpMulti(store, managesOnlyA);
+
+    const res = await app.inject({ method: 'GET', url: urlFor(GUILD_A), headers });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({
+      guildId: GUILD_A,
+      auditLogRetentionDays: 101,
+      logRetentionDays: 102,
+      moderationRetentionDays: 103,
+      analyticsRetentionDays: 104,
+    });
+    await app.close();
+  });
+
+  it("403s a manager of A who GETs B's retention, without leaking B's values", async () => {
+    const store = seed();
+    const { app, headers } = await setUpMulti(store, managesOnlyA);
+
+    const res = await app.inject({ method: 'GET', url: urlFor(GUILD_B), headers });
+
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).not.toHaveProperty('guildId');
+    expect(res.body).not.toMatch(/20[1-4]/);
+    await app.close();
+  });
+
+  it("403s a manager of A who PUTs to B, and leaves B's row unchanged", async () => {
+    const store = seed();
+    const beforeA = store.snapshot(GUILD_A);
+    const beforeB = store.snapshot(GUILD_B);
+    const { app, headers } = await setUpMulti(store, managesOnlyA);
+
+    const res = await app.inject({
+      method: 'PUT',
+      url: urlFor(GUILD_B),
+      headers,
+      payload: { logRetentionDays: 7, moderationRetentionDays: null },
+    });
+
+    expect(res.statusCode).toBe(403);
+    expect(store.updates).toEqual([]);
+    expect(store.snapshot(GUILD_B)).toBe(beforeB);
+    expect(store.snapshot(GUILD_A)).toBe(beforeA);
+    await app.close();
+  });
+
+  it("PUT to A changes only A's row; B's row is byte-for-byte unchanged", async () => {
+    const store = seed();
+    const beforeB = store.snapshot(GUILD_B);
+    const { app, headers } = await setUpMulti(store, managesOnlyA);
+
+    const res = await app.inject({
+      method: 'PUT',
+      url: urlFor(GUILD_A),
+      headers,
+      payload: { logRetentionDays: 7, moderationRetentionDays: null },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({
+      guildId: GUILD_A,
+      logRetentionDays: 7,
+      moderationRetentionDays: null,
+    });
+    expect(store.updates).toEqual([
+      { guildId: GUILD_A, data: { logEventDays: 7, moderationCaseDays: null, updatedBy: USER_ID } },
+    ]);
+    expect(store.rows.get(GUILD_A)).toMatchObject({
+      auditLogDays: 101,
+      logEventDays: 7,
+      moderationCaseDays: null,
+      analyticsDays: 104,
+      updatedBy: USER_ID,
+    });
+    expect(store.snapshot(GUILD_B)).toBe(beforeB);
     await app.close();
   });
 });
