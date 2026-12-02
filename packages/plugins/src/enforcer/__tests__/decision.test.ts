@@ -515,7 +515,10 @@ describe('EnforcerService.decide — Discord action failures are not swallowed',
     expect(createCase).toHaveBeenCalledTimes(1);
     expect(closeCase).toHaveBeenCalledWith({
       where: { id: 'case-1', expiredAt: null },
-      data: { expiredAt: expect.any(Date) },
+      data: {
+        expiredAt: expect.any(Date),
+        metadata: { enforcerMute: true, roleId: 'role-1', notApplied: true },
+      },
     });
   });
 

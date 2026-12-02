@@ -134,6 +134,8 @@ export interface ModerationCaseDto {
   durationMs: number | null;
   expiresAt: string | null;
   expiredAt: string | null;
+  /** True when the action never took effect (e.g. the mute role could not be added); `expiredAt` then only records when it was closed. */
+  notApplied: boolean;
   dmSent: boolean;
   metadata: Record<string, unknown>;
   source: string;

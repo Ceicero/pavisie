@@ -17,6 +17,7 @@ import type {
   EnforcerFlagResult,
   EnforcerService,
 } from '../sdk/services';
+import { toInputJsonValue } from '../moderation/json';
 import { buildExcerpt, type Policy } from './engine';
 import {
   buildDecidedFlagQueueComponents,
@@ -788,6 +789,7 @@ export function createEnforcerService(ctx: PluginContext): EnforcerService {
             // would be muted with no case, no expiry and no record; and a mute expiring in that gap would see no
             // running mute and lift the role. With the case written first, both can only ever see a mute that
             // is recorded.
+            const muteMetadata = { enforcerMute: true, roleId: config.muteRoleId };
             const created = await moderation.createCase({
               guildId: input.guildId,
               type: 'ROLE_ADD',
@@ -797,16 +799,23 @@ export function createEnforcerService(ctx: PluginContext): EnforcerService {
               durationMs,
               source: actionSource,
               dmUser: false,
-              metadata: { enforcerMute: true, roleId: config.muteRoleId },
+              metadata: muteMetadata,
             });
             try {
               await targetMember.roles.add(config.muteRoleId, input.reason);
             } catch (err) {
               // The mute never took effect: close its case at once (conditional, so a case something else
               // already closed keeps its timestamp). Its expiry job then finds it closed and does nothing, and
-              // a closed case never counts as a running mute for the lift's checks.
+              // a closed case never counts as a running mute for the lift's checks. `notApplied` marks it so the
+              // API and dashboard can show it as never applied rather than as a mute that expired at once.
               await ctx.prisma.moderationCase
-                .updateMany({ where: { id: created.id, expiredAt: null }, data: { expiredAt: new Date() } })
+                .updateMany({
+                  where: { id: created.id, expiredAt: null },
+                  data: {
+                    expiredAt: new Date(),
+                    metadata: toInputJsonValue({ ...muteMetadata, notApplied: true }),
+                  },
+                })
                 .catch(() => undefined);
               // `createCase` has already posted this case to the mod log as a mute. Say there that it was
               // not applied, so moderators reading the log don't think the member is muted.
