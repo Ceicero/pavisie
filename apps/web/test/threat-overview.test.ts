@@ -138,7 +138,6 @@ describe('Threat overview panels (source conventions)', () => {
     expect(threatIncidentDetails(burst)).toEqual([
       { label: 'Matches', value: '+18' },
       { label: 'Members', value: '4' },
-      { label: 'Channel', value: '1400000000000000000' },
     ]);
     expect(threatIncidentDetails(lockdown)).toEqual([
       { label: 'Action', value: 'raise-verification' },
@@ -265,6 +264,35 @@ describe('LiveIncidentsPanel states', () => {
     expect(html).toContain('Join burst');
     expect(html).toContain('Joins flagged');
     expect(html).toContain('47');
+    expect(html).not.toContain(NO_ACTIVE_THREATS_MESSAGE);
+    expect(html).not.toContain(NO_ACTIVE_THREATS_DESCRIPTION);
+    expect(html).not.toContain('Could not load threats');
+    expect(html).not.toContain('aria-label="Loading threats"');
+  });
+
+  it('renders message-burst counts and does not show a channel id', () => {
+    const burst: ThreatIncidentDto = {
+      id: 'message-burst-active-g1',
+      guildId: GUILD,
+      kind: 'message_burst',
+      status: 'active',
+      ruleName: 'Caps filter',
+      dryRun: false,
+      startedAt: '2026-11-13T20:03:00.000Z',
+      lastActivityAt: '2026-11-13T20:04:50.000Z',
+      matches: 18,
+      members: 4,
+      channelId: '1400000000000000000',
+    };
+    const html = renderPanel((client) => {
+      client.setQueryData(threatsQueryKeys.incidents(GUILD), [burst]);
+    });
+    expect(html).toContain('Caps filter');
+    expect(html).toContain('Matches');
+    expect(html).toContain('+18');
+    expect(html).toContain('Members');
+    expect(html).not.toContain('Channel');
+    expect(html).not.toContain('1400000000000000000');
     expect(html).not.toContain(NO_ACTIVE_THREATS_MESSAGE);
     expect(html).not.toContain(NO_ACTIVE_THREATS_DESCRIPTION);
     expect(html).not.toContain('Could not load threats');

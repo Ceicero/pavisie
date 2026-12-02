@@ -41,7 +41,6 @@ export function threatIncidentDetails(incident: ThreatIncidentDto): { label: str
   if (incident.kind === 'message_burst') {
     if (incident.matches !== undefined) details.push({ label: 'Matches', value: `+${incident.matches}` });
     if (incident.members !== undefined) details.push({ label: 'Members', value: String(incident.members) });
-    if (incident.channelId) details.push({ label: 'Channel', value: incident.channelId });
   }
   if (incident.kind === 'lockdown' && incident.lockdownAction) {
     details.push({ label: 'Action', value: incident.lockdownAction });
