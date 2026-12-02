@@ -82,7 +82,7 @@ export const command: PluginCommand = {
       suggestionNumber = suggestion.number;
 
       const message = await channel.send({
-        embeds: [buildSuggestionEmbed(suggestion)],
+        embeds: [buildSuggestionEmbed(suggestion, t)],
         components: buildSuggestionComponents(suggestion.id),
       });
       messageId = message.id;

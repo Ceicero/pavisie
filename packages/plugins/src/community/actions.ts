@@ -557,7 +557,7 @@ export async function syncSuggestionMessage(ctx: PluginContext, suggestion: Sugg
   try {
     const message = await opened.channel.messages.fetch(suggestion.messageId);
     await message.edit({
-      embeds: [buildSuggestionEmbed(suggestion)],
+      embeds: [buildSuggestionEmbed(suggestion, ctx.t)],
       components: buildSuggestionComponents(suggestion.id),
     });
   } catch (err) {

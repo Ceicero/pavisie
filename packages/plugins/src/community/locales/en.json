@@ -77,7 +77,18 @@
     "dmStatusChanged": "Your suggestion #{number} in {guild} is now **{status}**.",
     "listTitle": "Suggestions",
     "listEmpty": "No suggestions yet. Submit one with `/suggest`.",
-    "listEmptyFiltered": "No suggestions with status {status}. Try another status, or submit one with `/suggest`."
+    "listEmptyFiltered": "No suggestions with status {status}. Try another status, or submit one with `/suggest`.",
+    "embedTitle": "Suggestion #{number}",
+    "embedAuthor": "Author",
+    "embedStatus": "Status",
+    "embedVotesName": "Votes",
+    "embedVotes": "👍 {up} · 👎 {down}",
+    "embedStaffNote": "Staff note",
+    "statusPending": "🕗 Pending",
+    "statusApproved": "✅ Approved",
+    "statusDenied": "❌ Denied",
+    "statusImplemented": "🚀 Implemented",
+    "statusConsidering": "🤔 Considering"
   },
   "announce": {
     "badChannel": "I can't post in that channel. I'm missing permission to view the channel or send messages there, or that channel was deleted.",
