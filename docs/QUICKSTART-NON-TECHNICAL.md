@@ -76,6 +76,9 @@ Secret**. Keep them private — anyone with the bot token can control your bot.
    - `ENCRYPTION_KEY` and `SESSION_SECRET` → see the grey box below for how to generate these
    - Everything else in `.env.production.example` that isn't already filled in for
      `pavisie.com`
+   - If you want the website **Donate** button to work, also set `KOFI_URL` to your full Ko-fi page
+     URL (for example `https://ko-fi.com/yourname`) on the `api` service. Leave it blank to show a
+     "not configured" notice.
 
    To generate `ENCRYPTION_KEY` and `SESSION_SECRET`, you need two random strings. If you have a
    developer helping, they can run this once each and send you the output:
@@ -122,8 +125,9 @@ Secret**. Keep them private — anyone with the bot token can control your bot.
 - Visit `https://pavisie.com` — you should see the Pavisie website.
 - Visit `https://app.pavisie.com` — you should see the dashboard login page. Click **Login
   with Discord**, approve, and you should land on a page listing your Discord servers.
-- In Discord, go to a server you manage and try typing `/health` — if the bot responds with a
-  "Bot health" embed showing **Redis** and **Database** as "✅ OK", everything is connected.
+- In Discord, after the bot is invited (see §6), go to a server you moderate and type `/health`.
+  The bot replies only to you with a "Bot health" embed. If **Redis** and **Database** show
+  "✅ OK", everything is connected.
 - If `/health` (or any slash command) doesn't show up at all, you still need to **invite the bot**
   and **register its commands** — see the next section.
 
