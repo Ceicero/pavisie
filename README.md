@@ -61,7 +61,7 @@ Every Pavisie command works two ways: type it in chat with a `+` prefix (e.g. `+
 
 ## Feature overview
 
-15 plugins, each independently enabled or disabled per Discord server. "Privileged intents" are
+16 plugins, each independently enabled or disabled per Discord server. "Privileged intents" are
 Discord features that must be explicitly turned on for the bot (see
 [Discord Developer Portal setup](#discord-developer-portal-setup)); plugins that need one and don't
 have it degrade gracefully instead of breaking — see `docs/PERMISSIONS.md` for exactly what changes.
@@ -71,18 +71,19 @@ have it degrade gracefully instead of breaking — see `docs/PERMISSIONS.md` for
 | **Admin**              | Guided server setup, core config, plugin enable/disable, permission auditing, bot health — the always-on control plane.  | Enabled (always on)  | —                               |
 | **Moderation**         | Warnings, timeouts, kicks, bans, cases, and the moderator hierarchy — the core toolkit.                                  | Enabled              | —                               |
 | **Automod**            | Configurable spam, mention, invite, scam-link, word/regex, caps, and raid-detection rules, dry-run by default.           | Enabled (dry-run on) | Message Content, Server Members |
+| **Raid mode**          | Detects raids from join rate and account age, locks channels down with one-click exact restore, scores risky joins.      | Disabled             | Server Members                  |
 | **Enforcer**           | Policy-driven, hands-off moderation with a flag queue and a read-only ledger — the headline feature.                     | Disabled             | Message Content                 |
 | **Logging**            | Routes member/message/role/channel/moderation/voice events to log channels, with redaction and retention.                | Enabled              | Server Members, Message Content |
 | **Tickets**            | Button-driven support tickets: categories, staff assignment, tags, HTML/JSON transcripts.                                | Disabled             | Message Content                 |
 | **Roles & Onboarding** | Self-assignable role panels, welcome/goodbye, onboarding checklist, member verification.                                 | Disabled             | Server Members                  |
 | **Engagement**         | Leveling/XP with anti-farming controls, leaderboards, reputation, starboard, temp voice channels.                        | Enabled              | Message Content                 |
-| **Community**          | Polls, giveaways, suggestions, scheduled announcements, reminders, event RSVPs.                                          | Enabled              | —                               |
+| **Community**          | Polls, giveaways, suggestions, scheduled announcements, reminders, event RSVPs, tags, sticky messages, and birthdays. Message Content is only needed for tag keyword triggers. | Enabled              | Message Content                 |
 | **Game Stats**         | Steam-linked leaderboards for a shared game (Dead by Daylight first) — opt-in linking, self-service. Unavailable until a Steam Web API key is configured. | Disabled             | —                               |
 | **Economy**            | Optional virtual-currency balance/daily/give/leaderboard — no real money, ever.                                          | Disabled             | —                               |
 | **Utility**            | `/help`, user/server info, timestamps, embed builder, AFK, translation, weather, bot health.                             | Enabled              | —                               |
-| **Music & Media**      | Playlist/queue management for a legal, user-authorized audio provider only. Unavailable until one is configured.         | Disabled             | —                               |
+| **Music & Media**      | Queues and playlists for a licensed audio provider you set with `MEDIA_PROVIDER`. Until then the plugin can still be turned on; `/music` replies that no provider is configured. | Disabled             | —                               |
 | **Integrations**       | Secure connector framework for notifications and alerts: Twitch stream-live alerts, YouTube, Instagram, Reddit, Steam, Google/Microsoft Calendar, webhooks. | Disabled             | —                               |
-| **AI Assistant**       | Optional `/ask`, `/summarize`, `/draft`, `/mod-assist` — per-server opt-in, cooldowns, token budgets.                    | Disabled             | —                               |
+| **AI Assistant**       | Optional `/ask`, `/summarize`, `/draft`, `/mod-assist` — per-server opt-in, cooldowns, token budgets.                    | Disabled             | Message Content                 |
 
 Full command list per plugin: `docs/commands.json` (generated, always current) or the website's
 **Features & Commands** page.
@@ -148,7 +149,8 @@ See `docs/ARCHITECTURE.md` for the full binding design and `docs/SPEC.md` for pr
      role persistence (`ENABLE_GUILD_MEMBERS_INTENT=true`, the default).
    - **Message Content Intent** — **only if** you need content-dependent features (Automod's
      word/regex/scam-link rules, Enforcer's automatic flagging, full-text ticket transcripts, the
-     starboard's message preview). Everything that needs it degrades gracefully without it (see
+     starboard's message preview, Community tag keyword triggers, and the AI Assistant's `/summarize`
+     and mention chat). Everything that needs it degrades gracefully without it (see
      `docs/PERMISSIONS.md`) rather than breaking. **Once your bot is in 100+ servers, Discord
      requires you to apply for approval** to keep this intent enabled — see Discord's own
      [Privileged Intent FAQ](https://support-dev.discord.com/hc/en-us/articles/4404772028055) for
