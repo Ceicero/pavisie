@@ -138,9 +138,7 @@ export default function AiPage() {
               go to the same provider configured above; nothing is stored beyond usage counters.
             </AlertDescription>
           </Alert>
-          {settingsQuery.error ? (
-            <ErrorState error={settingsQuery.error} onRetry={() => settingsQuery.refetch()} />
-          ) : settingsQuery.isLoading || !settingsQuery.data ? (
+          {settingsQuery.error ? null : settingsQuery.isLoading || !settingsQuery.data ? (
             <div className="space-y-3">
               {Array.from({ length: 4 }).map((_, i) => (
                 <Skeleton key={i} className="h-10 w-full" />
