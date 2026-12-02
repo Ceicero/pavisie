@@ -808,6 +808,28 @@ export function createEnforcerService(ctx: PluginContext): EnforcerService {
               await ctx.prisma.moderationCase
                 .updateMany({ where: { id: created.id, expiredAt: null }, data: { expiredAt: new Date() } })
                 .catch(() => undefined);
+              // `createCase` has already posted this case to the mod log as a mute. Say there that it was
+              // not applied, so moderators reading the log don't think the member is muted.
+              // Nothing here may replace the role-add error the moderator needs to see.
+              try {
+                ctx.logger.warn(
+                  {
+                    err: String(err),
+                    guildId: input.guildId,
+                    caseId: created.id,
+                    caseNumber: created.caseNumber,
+                  },
+                  'enforcer: mute role could not be added; its case was closed as not applied',
+                );
+                // Worded as "not confirmed": a timeout can reject after Discord applied the role, and the
+                // closed case will never lift it, so a moderator should check rather than assume.
+                await moderation.reportCaseNotApplied(
+                  created,
+                  'Discord did not confirm the mute role was added, so this case was closed and will not expire on its own. The member is most likely not muted; check their roles and remove the mute role by hand if it is there.',
+                );
+              } catch {
+                // Best-effort notice only.
+              }
               throw err;
             }
             caseId = created.id;

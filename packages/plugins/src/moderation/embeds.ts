@@ -79,6 +79,23 @@ export function buildCaseLogEmbed(row: ModerationCase): EmbedBuilder {
   return embed;
 }
 
+/**
+ * Follow-up to a case's log embed when the case was recorded but its Discord action then failed (for example
+ * the Enforcer's mute role could not be added). Points back at the case so the earlier entry is not read as
+ * an action that took effect.
+ */
+export function buildCaseNotAppliedEmbed(row: ModerationCase, detail: string): EmbedBuilder {
+  return brandEmbed()
+    .setColor(0x6b7280)
+    .setTitle(`Case #${row.caseNumber} — Not applied`)
+    .setDescription(sanitizeEmbedText(detail, EMBED_LIMITS.description))
+    .addFields(
+      { name: 'User', value: `${userMention(row.targetId)} (\`${row.targetId}\`)`, inline: true },
+      { name: 'Moderator', value: `${userMention(row.moderatorId)} (\`${row.moderatorId}\`)`, inline: true },
+    )
+    .setFooter({ text: `${BRAND.name} · Case #${row.caseNumber}`, iconURL: brandIconUrl(env) });
+}
+
 /** The DM sent to the affected user, when `dmOnAction`/`dmUser` allow it. Text-only — see manifest privacyNotes. */
 export function buildCaseDmEmbed(
   row: Pick<ModerationCase, 'type' | 'reason' | 'caseNumber'>,

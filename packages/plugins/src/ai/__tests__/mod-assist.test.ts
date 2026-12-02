@@ -139,6 +139,9 @@ function buildFakeModerationService(overrides: Partial<ModerationService> = {}):
     withBanLease: track('withBanLease', (async () => {
       throw new Error('mod-assist must never ban');
     }) as never),
+    reportCaseNotApplied: track('reportCaseNotApplied', (async () => {
+      throw new Error('mod-assist must never report a case');
+    }) as never),
   };
 
   return { service, calledMethods };
