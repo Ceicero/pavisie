@@ -208,25 +208,36 @@ export function buildGiveawayComponents(
 // Suggestions
 // ---------------------------------------------------------------------------
 
-const SUGGESTION_STATUS_LABEL: Record<Suggestion['status'], string> = {
-  PENDING: '🕗 Pending',
-  APPROVED: '✅ Approved',
-  DENIED: '❌ Denied',
-  IMPLEMENTED: '🚀 Implemented',
-  CONSIDERING: '🤔 Considering',
+const SUGGESTION_STATUS_KEY: Record<Suggestion['status'], string> = {
+  PENDING: 'suggestions.statusPending',
+  APPROVED: 'suggestions.statusApproved',
+  DENIED: 'suggestions.statusDenied',
+  IMPLEMENTED: 'suggestions.statusImplemented',
+  CONSIDERING: 'suggestions.statusConsidering',
 };
 
-export function buildSuggestionEmbed(suggestion: Suggestion) {
+export function buildSuggestionEmbed(
+  suggestion: Suggestion,
+  t: (key: string, vars?: Record<string, string | number>) => string,
+) {
   const embed = brandEmbed()
-    .setTitle(`Suggestion #${suggestion.number}`)
+    .setTitle(t('suggestions.embedTitle', { number: suggestion.number }))
     .setDescription(truncate(suggestion.content, 3800))
     .addFields([
-      { name: 'Author', value: `<@${suggestion.authorId}>`, inline: true },
-      { name: 'Status', value: SUGGESTION_STATUS_LABEL[suggestion.status], inline: true },
-      { name: 'Votes', value: `👍 ${suggestion.upvotes} · 👎 ${suggestion.downvotes}`, inline: true },
+      { name: t('suggestions.embedAuthor'), value: `<@${suggestion.authorId}>`, inline: true },
+      {
+        name: t('suggestions.embedStatus'),
+        value: t(SUGGESTION_STATUS_KEY[suggestion.status]),
+        inline: true,
+      },
+      {
+        name: t('suggestions.embedVotesName'),
+        value: t('suggestions.embedVotes', { up: suggestion.upvotes, down: suggestion.downvotes }),
+        inline: true,
+      },
     ]);
   if (suggestion.staffNote) {
-    embed.addFields([{ name: 'Staff note', value: truncate(suggestion.staffNote, 1000) }]);
+    embed.addFields([{ name: t('suggestions.embedStaffNote'), value: truncate(suggestion.staffNote, 1000) }]);
   }
   return embed;
 }

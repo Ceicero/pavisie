@@ -1,8 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { discordTimestamp } from '@pavisie/core';
-import type { CommunityEvent, EventRsvp, Poll, PollOption, PollVote } from '@pavisie/database';
+import type { CommunityEvent, EventRsvp, Poll, PollOption, PollVote, Suggestion } from '@pavisie/database';
 import en from '../locales/en.json';
-import { buildEventEmbed, buildPollEmbed, summarizeRsvps, tallyPollFromRows } from '../render';
+import {
+  buildEventEmbed,
+  buildPollEmbed,
+  buildSuggestionEmbed,
+  summarizeRsvps,
+  tallyPollFromRows,
+} from '../render';
 
 /** Same bundle walk the giveaway embed tests use, so these assertions follow the English locale file. */
 function realT(key: string, vars?: Record<string, string | number>): string {
@@ -545,5 +551,119 @@ describe('buildEventEmbed ends field', () => {
     );
     expect(embed.data.title).toBe('loc:event.embedTitleCancelled');
     expect(embed.data.description).toBe('loc:event.embedNoDescription');
+  });
+});
+
+const SUGGESTION_STATUS_KEY = {
+  PENDING: 'suggestions.statusPending',
+  APPROVED: 'suggestions.statusApproved',
+  DENIED: 'suggestions.statusDenied',
+  IMPLEMENTED: 'suggestions.statusImplemented',
+  CONSIDERING: 'suggestions.statusConsidering',
+} as const;
+
+const SUGGESTION_STATUS_ENGLISH = {
+  PENDING: '🕗 Pending',
+  APPROVED: '✅ Approved',
+  DENIED: '❌ Denied',
+  IMPLEMENTED: '🚀 Implemented',
+  CONSIDERING: '🤔 Considering',
+} as const;
+
+function suggestion(partial: Partial<Suggestion> = {}): Suggestion {
+  return {
+    id: 'suggestion-render-helpers',
+    guildId: 'guild-render-helpers',
+    number: 7,
+    authorId: 'user-author',
+    channelId: 'ch-render-helpers',
+    messageId: 'msg-render-helpers',
+    content: 'Add a dark theme',
+    status: 'PENDING',
+    staffNote: null,
+    threadId: null,
+    upvotes: 3,
+    downvotes: 1,
+    deletedAt: null,
+    createdAt: WHEN,
+    updatedAt: WHEN,
+    ...partial,
+  };
+}
+
+describe('buildSuggestionEmbed', () => {
+  it('renders the English title, field names, and vote line from the locale', () => {
+    const embed = buildSuggestionEmbed(
+      suggestion({
+        number: 12,
+        authorId: 'user-author',
+        upvotes: 4,
+        downvotes: 2,
+        content: 'Add a dark theme',
+      }),
+      realT,
+    );
+
+    expect(realT('suggestions.embedTitle', { number: 12 })).toBe('Suggestion #12');
+    expect(embed.data.title).toBe('Suggestion #12');
+    expect(embed.data.title).toBe(realT('suggestions.embedTitle', { number: 12 }));
+    expect(embed.data.description).toBe('Add a dark theme');
+
+    expect(embed.data.fields?.map((field) => field.name)).toEqual(['Author', 'Status', 'Votes']);
+    expect(embed.data.fields?.map((field) => field.name)).toEqual([
+      realT('suggestions.embedAuthor'),
+      realT('suggestions.embedStatus'),
+      realT('suggestions.embedVotesName'),
+    ]);
+    expect(embed.data.fields?.find((field) => field.name === 'Author')).toMatchObject({
+      value: '<@user-author>',
+      inline: true,
+    });
+    expect(embed.data.fields?.find((field) => field.name === 'Status')?.inline).toBe(true);
+
+    const votes = embed.data.fields?.find((field) => field.name === 'Votes');
+    expect(realT('suggestions.embedVotes', { up: 4, down: 2 })).toBe('👍 4 · 👎 2');
+    expect(votes?.value).toBe('👍 4 · 👎 2');
+    expect(votes?.value).toBe(realT('suggestions.embedVotes', { up: 4, down: 2 }));
+    expect(votes?.inline).toBe(true);
+  });
+
+  it('resolves each suggestion status to its own English locale string', () => {
+    for (const status of ['PENDING', 'APPROVED', 'DENIED', 'IMPLEMENTED', 'CONSIDERING'] as const) {
+      const embed = buildSuggestionEmbed(suggestion({ status }), realT);
+      const statusField = embed.data.fields?.find((field) => field.name === 'Status');
+      const key = SUGGESTION_STATUS_KEY[status];
+      const english = realT(key);
+
+      expect(english).toBe(SUGGESTION_STATUS_ENGLISH[status]);
+      expect(english).not.toBe(key);
+      expect(statusField?.value).toBe(english);
+      expect(statusField?.value).not.toBe(key);
+    }
+  });
+
+  it('adds a staff note field when one is set', () => {
+    const embed = buildSuggestionEmbed(suggestion({ staffNote: 'Needs a design pass' }), realT);
+    const note = embed.data.fields?.find((field) => field.name === 'Staff note');
+
+    expect(realT('suggestions.embedStaffNote')).toBe('Staff note');
+    expect(note).toMatchObject({ name: 'Staff note', value: 'Needs a design pass' });
+    expect(note?.name).toBe(realT('suggestions.embedStaffNote'));
+    expect(embed.data.fields?.map((field) => field.name)).toEqual([
+      'Author',
+      'Status',
+      'Votes',
+      'Staff note',
+    ]);
+  });
+
+  it('omits the staff note field when there is no note', () => {
+    const embed = buildSuggestionEmbed(suggestion({ staffNote: null }), realT);
+    expect(
+      embed.data.fields?.some(
+        (field) => field.name === 'Staff note' || field.name === realT('suggestions.embedStaffNote'),
+      ),
+    ).toBe(false);
+    expect(embed.data.fields).toHaveLength(3);
   });
 });
