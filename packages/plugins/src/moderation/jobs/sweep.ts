@@ -3,6 +3,7 @@ import { ModerationServiceImpl } from '../service';
 import { liftTempBan, type BanCaseRow } from './ban-expiry';
 import { liftEnforcerMute } from './enforcer-mute';
 import { liftTimeoutForCase, markCaseExpired } from './expire';
+import { withExpiryClaim } from './expiry-claim';
 
 const SWEEP_BATCH = 100;
 /** Upper bound on pages per run, so one run stays bounded even with a large backlog. */
@@ -15,32 +16,42 @@ interface SweepRow extends BanCaseRow {
 
 async function sweepRow(ctx: PluginContext, service: ModerationServiceImpl, row: SweepRow): Promise<void> {
   try {
-    if (row.type === 'TIMEOUT') {
-      // Same rule as the expire job: never lift (or keep lifted) a newer timeout given since this case.
-      await liftTimeoutForCase(ctx, row, `Timeout expired (case #${row.caseNumber}, caught by sweep)`);
-      await markCaseExpired(ctx, row.id);
-    } else if (row.type === 'ROLE_ADD') {
-      // Throws when the mute role could not be removed; the catch below then leaves the case active so
-      // the next sweep tries again.
-      await liftEnforcerMute(ctx, row, `Mute expired (case #${row.caseNumber}, caught by sweep)`);
-      await markCaseExpired(ctx, row.id);
-    } else {
-      const result = await liftTempBan(
-        ctx,
-        service,
-        row,
-        `Temporary ban expired (case #${row.caseNumber}, caught by sweep)`,
-      );
-      // unban() already marks BAN cases expired; otherwise only this case is closed.
-      if (result !== 'lifted') {
-        await markCaseExpired(ctx, row.id);
-      }
-    }
+    // The row was read with its page and may be stale; the claim re-reads it, and skips a case the expire job is
+    // lifting right now or has already closed.
+    await withExpiryClaim(ctx, row.id, () => liftOverdueRow(ctx, service, row));
   } catch (err) {
     ctx.logger.error(
       { err: String(err), caseId: row.id },
       'moderation: sweep job failed to reverse an overdue case',
     );
+  }
+}
+
+async function liftOverdueRow(
+  ctx: PluginContext,
+  service: ModerationServiceImpl,
+  row: SweepRow,
+): Promise<void> {
+  if (row.type === 'TIMEOUT') {
+    // Same rule as the expire job: never lift (or keep lifted) a newer timeout given since this case.
+    await liftTimeoutForCase(ctx, row, `Timeout expired (case #${row.caseNumber}, caught by sweep)`);
+    await markCaseExpired(ctx, row.id);
+  } else if (row.type === 'ROLE_ADD') {
+    // Throws when the mute role could not be removed; `sweepRow`'s catch then leaves the case active so the next
+    // sweep tries again.
+    await liftEnforcerMute(ctx, row, `Mute expired (case #${row.caseNumber}, caught by sweep)`);
+    await markCaseExpired(ctx, row.id);
+  } else {
+    const result = await liftTempBan(
+      ctx,
+      service,
+      row,
+      `Temporary ban expired (case #${row.caseNumber}, caught by sweep)`,
+    );
+    // unban() already marks BAN cases expired; otherwise only this case is closed.
+    if (result !== 'lifted') {
+      await markCaseExpired(ctx, row.id);
+    }
   }
 }
 
