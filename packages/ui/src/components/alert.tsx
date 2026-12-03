@@ -20,9 +20,17 @@ export const alertVariants = cva(
 export interface AlertProps
   extends React.HTMLAttributes<HTMLDivElement>, VariantProps<typeof alertVariants> {}
 
-export const Alert = React.forwardRef<HTMLDivElement, AlertProps>(({ className, variant, ...props }, ref) => (
-  <div ref={ref} role="alert" className={cn(alertVariants({ variant }), className)} {...props} />
-));
+/** Defaults to `role="status"` for the default and success variants, and `role="alert"` for warning and destructive. Pass `role` to override. */
+export const Alert = React.forwardRef<HTMLDivElement, AlertProps>(
+  ({ className, variant, role, ...props }, ref) => (
+    <div
+      ref={ref}
+      className={cn(alertVariants({ variant }), className)}
+      {...props}
+      role={role ?? (variant === 'destructive' || variant === 'warning' ? 'alert' : 'status')}
+    />
+  ),
+);
 Alert.displayName = 'Alert';
 
 export const AlertTitle = React.forwardRef<HTMLParagraphElement, React.HTMLAttributes<HTMLHeadingElement>>(
