@@ -53,7 +53,7 @@ const enterButton: ComponentHandler = {
     await interaction.message
       .edit({
         embeds: [buildGiveawayEmbed(giveaway, entryCount, c.t)],
-        components: buildGiveawayComponents(giveaway.id, giveaway.ended),
+        components: buildGiveawayComponents(giveaway.id, c.t, giveaway.ended),
       })
       .catch(() => undefined);
   },

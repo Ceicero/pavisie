@@ -151,7 +151,7 @@ async function handleStart(c: CommandContext): Promise<void> {
 
     const message = await channel.send({
       embeds: [buildGiveawayEmbed(giveaway, 0, t)],
-      components: buildGiveawayComponents(giveaway.id, false),
+      components: buildGiveawayComponents(giveaway.id, t, false),
     });
     messageId = message.id;
     await ctx.prisma.giveaway.update({ where: { id: giveaway.id }, data: { messageId: message.id } });

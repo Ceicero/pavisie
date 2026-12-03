@@ -59,7 +59,8 @@
     "embedTitleEnded": "🎉 Giveaway ended: {prize}",
     "embedDescription": "Click **Enter** below to join. Hosted by {host}.",
     "embedDescriptionEnded": "This giveaway has ended.",
-    "cancelledNote": "This giveaway was cancelled."
+    "cancelledNote": "This giveaway was cancelled.",
+    "buttonEnter": "🎉 Enter"
   },
   "suggest": {
     "notConfigured": "The suggestion box hasn't been set up yet. Ask a staff member to run `/suggestions setup`.",
@@ -135,7 +136,10 @@
     "embedRsvps": "RSVPs",
     "embedRsvpCounts": "✅ Going: {going} · ❔ Maybe: {maybe} · ❌ Declined: {declined}",
     "embedTitleCancelled": "🚫 Cancelled: {title}",
-    "embedNoDescription": "_No description._"
+    "embedNoDescription": "_No description._",
+    "buttonGoing": "✅ Going",
+    "buttonMaybe": "❔ Maybe",
+    "buttonDeclined": "❌ Can't go"
   },
   "tag": {
     "disabled": "Tags are turned off on this server.",

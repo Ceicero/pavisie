@@ -213,7 +213,7 @@ async function editGiveawayMessage(
     const message = await opened.channel.messages.fetch(giveaway.messageId);
     await message.edit({
       embeds: [buildGiveawayEmbed(giveaway, entryCount, ctx.t)],
-      components: buildGiveawayComponents(giveaway.id, giveaway.ended),
+      components: buildGiveawayComponents(giveaway.id, ctx.t, giveaway.ended),
     });
     return 'ok';
   } catch (err) {
@@ -792,7 +792,7 @@ export async function refreshEventMessage(
     const message = await opened.channel.messages.fetch(event.messageId);
     await message.edit({
       embeds: [buildEventEmbed(event, counts, ctx.t, cancelled)],
-      components: buildEventComponents(event.id, cancelled),
+      components: buildEventComponents(event.id, ctx.t, cancelled),
     });
   } catch (err) {
     const failure = classifyDiscordFailure(err) ?? 'unavailable';

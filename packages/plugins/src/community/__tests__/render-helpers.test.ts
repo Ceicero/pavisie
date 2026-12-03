@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import { ButtonStyle } from 'discord.js';
 import { discordTimestamp } from '@pavisie/core';
 import type { CommunityEvent, EventRsvp, Poll, PollOption, PollVote, Suggestion } from '@pavisie/database';
 import en from '../locales/en.json';
 import {
+  buildEventComponents,
   buildEventEmbed,
+  buildGiveawayComponents,
   buildPollEmbed,
   buildSuggestionEmbed,
   summarizeRsvps,
@@ -665,5 +668,70 @@ describe('buildSuggestionEmbed', () => {
       ),
     ).toBe(false);
     expect(embed.data.fields).toHaveLength(3);
+  });
+});
+
+type ButtonJson = { label?: string; custom_id?: string; style?: number };
+
+function buttonsOf(rows: { components: { toJSON(): unknown }[] }[]): ButtonJson[] {
+  return rows.flatMap((row) => row.components.map((button) => button.toJSON() as ButtonJson));
+}
+
+describe('buildGiveawayComponents', () => {
+  it('labels the enter button from the English locale and keeps its custom id', () => {
+    const [button] = buttonsOf(buildGiveawayComponents('gw-1', realT, false));
+    const english = realT('giveaway.buttonEnter');
+
+    expect(english).toBe('🎉 Enter');
+    expect(english).not.toBe('giveaway.buttonEnter');
+    expect(button?.label).toBe(english);
+    expect(button?.label).not.toBe('giveaway.buttonEnter');
+    expect(button?.custom_id).toBe('community:gw-enter:gw-1');
+    expect(button?.style).toBe(ButtonStyle.Success);
+  });
+
+  it('returns no buttons once the giveaway has ended', () => {
+    expect(buildGiveawayComponents('gw-1', realT, true)).toEqual([]);
+  });
+});
+
+describe('buildEventComponents', () => {
+  it('labels each RSVP button from the English locale and keeps its custom id', () => {
+    const buttons = buttonsOf(buildEventComponents('ev-1', realT, false));
+    const expected = [
+      {
+        key: 'event.buttonGoing',
+        label: '✅ Going',
+        customId: 'community:rsvp:ev-1:going',
+        style: ButtonStyle.Success,
+      },
+      {
+        key: 'event.buttonMaybe',
+        label: '❔ Maybe',
+        customId: 'community:rsvp:ev-1:maybe',
+        style: ButtonStyle.Secondary,
+      },
+      {
+        key: 'event.buttonDeclined',
+        label: "❌ Can't go",
+        customId: 'community:rsvp:ev-1:declined',
+        style: ButtonStyle.Danger,
+      },
+    ] as const;
+
+    expect(buttons).toHaveLength(expected.length);
+    for (const [index, spec] of expected.entries()) {
+      const english = realT(spec.key);
+      expect(english).toBe(spec.label);
+      expect(english).not.toBe(spec.key);
+      expect(buttons[index]?.label).toBe(english);
+      expect(buttons[index]?.label).not.toBe(spec.key);
+      expect(buttons[index]?.custom_id).toBe(spec.customId);
+      expect(buttons[index]?.style).toBe(spec.style);
+    }
+  });
+
+  it('returns no buttons once the event is cancelled', () => {
+    expect(buildEventComponents('ev-1', realT, true)).toEqual([]);
   });
 });
