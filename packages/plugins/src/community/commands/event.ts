@@ -166,7 +166,7 @@ async function handleCreate(c: CommandContext): Promise<void> {
 
     const message = await channel.send({
       embeds: [buildEventEmbed(event, { going: 0, maybe: 0, declined: 0 }, t)],
-      components: buildEventComponents(event.id, false),
+      components: buildEventComponents(event.id, t, false),
     });
     messageId = message.id;
     const updated = await ctx.prisma.communityEvent.update({

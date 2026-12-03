@@ -191,6 +191,7 @@ export function buildGiveawayEmbed(
 
 export function buildGiveawayComponents(
   giveawayId: string,
+  t: (key: string, vars?: Record<string, string | number>) => string,
   ended: boolean,
 ): ActionRowBuilder<ButtonBuilder>[] {
   if (ended) return [];
@@ -198,7 +199,7 @@ export function buildGiveawayComponents(
     new ActionRowBuilder<ButtonBuilder>().addComponents(
       new ButtonBuilder()
         .setCustomId(buildCustomId('community', 'gw-enter', giveawayId))
-        .setLabel('🎉 Enter')
+        .setLabel(t('giveaway.buttonEnter'))
         .setStyle(ButtonStyle.Success),
     ),
   ];
@@ -304,21 +305,25 @@ export function buildEventEmbed(
     .addFields(fields);
 }
 
-export function buildEventComponents(eventId: string, cancelled: boolean): ActionRowBuilder<ButtonBuilder>[] {
+export function buildEventComponents(
+  eventId: string,
+  t: (key: string, vars?: Record<string, string | number>) => string,
+  cancelled: boolean,
+): ActionRowBuilder<ButtonBuilder>[] {
   if (cancelled) return [];
   return [
     new ActionRowBuilder<ButtonBuilder>().addComponents(
       new ButtonBuilder()
         .setCustomId(buildCustomId('community', 'rsvp', eventId, 'going'))
-        .setLabel('✅ Going')
+        .setLabel(t('event.buttonGoing'))
         .setStyle(ButtonStyle.Success),
       new ButtonBuilder()
         .setCustomId(buildCustomId('community', 'rsvp', eventId, 'maybe'))
-        .setLabel('❔ Maybe')
+        .setLabel(t('event.buttonMaybe'))
         .setStyle(ButtonStyle.Secondary),
       new ButtonBuilder()
         .setCustomId(buildCustomId('community', 'rsvp', eventId, 'declined'))
-        .setLabel("❌ Can't go")
+        .setLabel(t('event.buttonDeclined'))
         .setStyle(ButtonStyle.Danger),
     ),
   ];
