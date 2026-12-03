@@ -13,6 +13,8 @@ export interface RecordedPrismaCall {
   model: string;
   method: string;
   args: unknown[];
+  /** `true` when the call was made on the `tx` client passed to a `prisma.$transaction(async (tx) => ...)` callback; left undefined (key absent) otherwise. */
+  inTransaction?: boolean;
 }
 
 export type PrismaStubOverrides = Record<string, Record<string, (...args: unknown[]) => unknown>>;
@@ -32,41 +34,66 @@ function defaultResolutionFor(method: string): unknown {
  * Builds a minimal in-memory Prisma stub via `Proxy`: `prisma.<model>.<method>(...)` records the call and
  * resolves with `overrides[model][method](...)` if provided, else a reasonable default for that method name.
  * Not a real Prisma client — only good for unit-testing plugin logic that calls a handful of delegate methods.
+ *
+ * `prisma.$transaction` is a real function:
+ * - callback form `$transaction(async (tx) => ...)` invokes the callback with a `tx` client that behaves exactly
+ *   like the stub (same overrides, same shared `calls` array) but records each call with `inTransaction: true`,
+ *   and resolves/rejects with the callback's result. There is NO rollback emulation: writes made before a
+ *   failure stay applied in any stateful override fakes and stay in `calls`; assert on `calls` instead.
+ * - array form `$transaction([p1, p2])` resolves with `Promise.all`.
+ * - to replace it, pass `overrides.$transaction.$transaction` (called with the same arguments).
  */
 export function createPrismaStub(overrides: PrismaStubOverrides = {}): {
   prisma: PluginContext['prisma'];
   calls: RecordedPrismaCall[];
 } {
   const calls: RecordedPrismaCall[] = [];
-  const modelProxies = new Map<string, unknown>();
 
-  const prisma = new Proxy(
-    {},
-    {
-      get(_target, modelProp: string | symbol) {
-        if (typeof modelProp !== 'string') return undefined;
-        const cached = modelProxies.get(modelProp);
-        if (cached) return cached;
+  const buildClient = (inTransaction: boolean, extra: Record<string, unknown>): unknown => {
+    const modelProxies = new Map<string, unknown>();
+    return new Proxy(
+      {},
+      {
+        get(_target, modelProp: string | symbol) {
+          if (typeof modelProp !== 'string') return undefined;
+          if (modelProp in extra) return extra[modelProp];
+          const cached = modelProxies.get(modelProp);
+          if (cached) return cached;
 
-        const modelOverrides = overrides[modelProp] ?? {};
-        const modelProxy = new Proxy(
-          {},
-          {
-            get(_t, methodProp: string | symbol) {
-              if (typeof methodProp !== 'string') return undefined;
-              return (...args: unknown[]) => {
-                calls.push({ model: modelProp, method: methodProp, args });
-                const override = modelOverrides[methodProp];
-                return override ? override(...args) : defaultResolutionFor(methodProp);
-              };
+          const modelOverrides = overrides[modelProp] ?? {};
+          const modelProxy = new Proxy(
+            {},
+            {
+              get(_t, methodProp: string | symbol) {
+                if (typeof methodProp !== 'string') return undefined;
+                return (...args: unknown[]) => {
+                  calls.push(
+                    inTransaction
+                      ? { model: modelProp, method: methodProp, args, inTransaction: true }
+                      : { model: modelProp, method: methodProp, args },
+                  );
+                  const override = modelOverrides[methodProp];
+                  return override ? override(...args) : defaultResolutionFor(methodProp);
+                };
+              },
             },
-          },
-        );
-        modelProxies.set(modelProp, modelProxy);
-        return modelProxy;
+          );
+          modelProxies.set(modelProp, modelProxy);
+          return modelProxy;
+        },
       },
-    },
-  ) as PluginContext['prisma'];
+    );
+  };
+
+  const txClient = buildClient(true, {});
+  const transaction = (arg: unknown, ...rest: unknown[]): unknown => {
+    const override = overrides['$transaction']?.['$transaction'];
+    if (override) return override(arg, ...rest);
+    if (typeof arg === 'function')
+      return Promise.resolve().then(() => (arg as (tx: unknown) => unknown)(txClient));
+    return Promise.all(arg as unknown[]);
+  };
+  const prisma = buildClient(false, { $transaction: transaction }) as PluginContext['prisma'];
 
   return { prisma, calls };
 }

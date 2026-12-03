@@ -667,3 +667,88 @@ describe('Twitch is an alert provider, not an OAuth one', () => {
     await app.close();
   });
 });
+
+describe('integration routes write atomically in one transaction', () => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const names = (calls: any[]) => calls.map((c) => `${c.model}.${c.method}:${c.inTransaction === true}`);
+
+  it('generic_webhook connect creates connection, endpoint and audit row inside $transaction', async () => {
+    const { overrides } = integrationConnectionOverrides();
+    const { app, cookieHeader, csrfToken, prismaCalls } = await setupAuthedApp({
+      ...overrides,
+      ...webhookEndpointOverrides(),
+    });
+    const res = await app.inject({
+      method: 'POST',
+      url: `/guilds/${GUILD_ID}/integrations/generic_webhook/connect`,
+      headers: { cookie: cookieHeader, 'x-csrf-token': csrfToken },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ secret: expect.any(String), webhookUrl: expect.any(String) });
+    const writes = prismaCalls.filter((c) =>
+      ['integrationConnection.create', 'webhookEndpoint.create', 'auditLog.create'].includes(
+        `${c.model}.${c.method}`,
+      ),
+    );
+    expect(names(writes)).toEqual([
+      'integrationConnection.create:true',
+      'webhookEndpoint.create:true',
+      'auditLog.create:true',
+    ]);
+    await app.close();
+  });
+
+  it('generic_webhook connect errors and writes no audit row when the endpoint create fails', async () => {
+    const { overrides } = integrationConnectionOverrides();
+    const webhook = webhookEndpointOverrides();
+    const { app, cookieHeader, csrfToken, prismaCalls } = await setupAuthedApp({
+      ...overrides,
+      ...webhook,
+      webhookEndpoint: {
+        ...webhook.webhookEndpoint,
+        create: async () => {
+          throw new Error('endpoint create failed');
+        },
+      },
+    });
+    const res = await app.inject({
+      method: 'POST',
+      url: `/guilds/${GUILD_ID}/integrations/generic_webhook/connect`,
+      headers: { cookie: cookieHeader, 'x-csrf-token': csrfToken },
+    });
+    expect(res.statusCode).toBeGreaterThanOrEqual(500);
+    expect(prismaCalls.some((c) => c.model === 'auditLog' && c.method === 'create')).toBe(false);
+    // The connection write went through the transaction client, so a real database would roll it back.
+    expect(names(prismaCalls.filter((c) => c.method === 'create'))).toEqual([
+      'integrationConnection.create:true',
+      'webhookEndpoint.create:true',
+    ]);
+    await app.close();
+  });
+
+  it('disconnect updates, deletes tokens and audits inside $transaction', async () => {
+    const { overrides, rows } = integrationConnectionOverrides();
+    rows.set(
+      'conn-normal',
+      connectionRow({ id: 'conn-normal', guildId: GUILD_ID, provider: 'GITHUB', config: {}, status: 'CONNECTED' }),
+    );
+    const { app, cookieHeader, csrfToken, prismaCalls } = await setupAuthedApp(overrides);
+    const res = await app.inject({
+      method: 'POST',
+      url: `/guilds/${GUILD_ID}/integrations/conn-normal/disconnect`,
+      headers: { cookie: cookieHeader, 'x-csrf-token': csrfToken },
+    });
+    expect(res.statusCode).toBe(200);
+    const writes = prismaCalls.filter((c) =>
+      ['integrationConnection.update', 'oAuthToken.deleteMany', 'auditLog.create'].includes(
+        `${c.model}.${c.method}`,
+      ),
+    );
+    expect(names(writes)).toEqual([
+      'integrationConnection.update:true',
+      'oAuthToken.deleteMany:true',
+      'auditLog.create:true',
+    ]);
+    await app.close();
+  });
+});

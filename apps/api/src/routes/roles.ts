@@ -325,14 +325,16 @@ export default async function rolesRoutes(app: ZodFastifyInstance): Promise<void
       const existing = await app.prisma.roleGroup.findFirst({ where: { id: groupId, guildId } });
       if (!existing) throw new NotFoundError('Role group not found.');
 
-      await app.prisma.rolePanel.updateMany({ where: { guildId, groupId }, data: { groupId: null } });
-      await app.prisma.roleGroup.delete({ where: { id: groupId } });
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: 'roles.group.delete',
-        targetType: 'role_group',
-        targetId: groupId,
+      await app.prisma.$transaction(async (tx) => {
+        await tx.rolePanel.updateMany({ where: { guildId, groupId }, data: { groupId: null } });
+        await tx.roleGroup.delete({ where: { id: groupId } });
+        await writeDashboardAudit(tx, {
+          guildId,
+          actorId: session.userId,
+          action: 'roles.group.delete',
+          targetType: 'role_group',
+          targetId: groupId,
+        });
       });
       reply.status(204);
       return null;

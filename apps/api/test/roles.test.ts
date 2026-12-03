@@ -196,6 +196,68 @@ describe('roles: groups', () => {
     await app.close();
   });
 
+  it('deletes a group, unlinks panels and audits inside one transaction', async () => {
+    const { overrides } = roleGroupOverrides();
+    const { app, mutHeaders, prismaCalls } = await authedContext(overrides);
+    const create = await app.inject({
+      method: 'POST',
+      url: `/guilds/${GUILD_ID}/roles/groups`,
+      headers: mutHeaders,
+      payload: { name: 'Region', roleIds: ['1'], exclusive: false },
+    });
+    const { id } = create.json() as { id: string };
+    prismaCalls.length = 0;
+    const del = await app.inject({
+      method: 'DELETE',
+      url: `/guilds/${GUILD_ID}/roles/groups/${id}`,
+      headers: mutHeaders,
+    });
+    expect(del.statusCode).toBe(204);
+    const writes = prismaCalls
+      .filter((c) =>
+        ['rolePanel.updateMany', 'roleGroup.delete', 'auditLog.create'].includes(`${c.model}.${c.method}`),
+      )
+      .map((c) => `${c.model}.${c.method}:${c.inTransaction === true}`);
+    expect(writes).toEqual(['rolePanel.updateMany:true', 'roleGroup.delete:true', 'auditLog.create:true']);
+    await app.close();
+  });
+
+  it('errors and writes no audit row when the group delete fails', async () => {
+    const { overrides } = roleGroupOverrides();
+    const { app, mutHeaders, prismaCalls } = await authedContext({
+      ...overrides,
+      roleGroup: {
+        ...overrides.roleGroup,
+        delete: async () => {
+          throw new Error('delete failed');
+        },
+      },
+    });
+    const create = await app.inject({
+      method: 'POST',
+      url: `/guilds/${GUILD_ID}/roles/groups`,
+      headers: mutHeaders,
+      payload: { name: 'Region', roleIds: ['1'], exclusive: false },
+    });
+    const { id } = create.json() as { id: string };
+    const del = await app.inject({
+      method: 'DELETE',
+      url: `/guilds/${GUILD_ID}/roles/groups/${id}`,
+      headers: mutHeaders,
+    });
+    expect(del.statusCode).toBeGreaterThanOrEqual(500);
+    expect(
+      prismaCalls.some(
+        (c) =>
+          c.model === 'auditLog' &&
+          c.method === 'create' &&
+          JSON.stringify(c.args).includes('roles.group.delete'),
+      ),
+    ).toBe(false);
+    expect(prismaCalls.find((c) => c.method === 'delete')?.inTransaction).toBe(true);
+    await app.close();
+  });
+
   it('404s updating a group that does not exist', async () => {
     const { overrides } = roleGroupOverrides();
     const { app, mutHeaders } = await authedContext(overrides);
