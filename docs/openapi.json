@@ -3142,7 +3142,6 @@
                           "maxLength": 200
                         },
                         "position": {
-                          "default": 0,
                           "type": "integer",
                           "minimum": 0,
                           "maximum": 9007199254740991
@@ -3240,7 +3239,6 @@
                           "maxLength": 200
                         },
                         "position": {
-                          "default": 0,
                           "type": "integer",
                           "minimum": 0,
                           "maximum": 9007199254740991
