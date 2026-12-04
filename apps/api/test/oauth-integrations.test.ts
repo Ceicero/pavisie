@@ -387,3 +387,128 @@ describe('exchangeProviderCode — Instagram long-lived token exchange', () => {
     ).rejects.toThrow(/Instagram long-lived token exchange failed/);
   });
 });
+
+// ---------------------------------------------------------------------------
+// The generic connect callback writes the connection, its token and the audit row in one transaction. By the
+// time these writes run, the one-time state is consumed and the code exchanged, so a failure part-way must not
+// leave a CONNECTED connection with no token (or a re-connected one with its old token deleted). The stub does
+// not emulate rollback: these tests prove the writes go through the transaction client.
+// ---------------------------------------------------------------------------
+describe('GET /integrations/twitch/callback — generic connect writes atomically', () => {
+  const ORIGINAL_TWITCH_CLIENT_ID = env.TWITCH_CLIENT_ID;
+  const ORIGINAL_TWITCH_CLIENT_SECRET = env.TWITCH_CLIENT_SECRET;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const names = (calls: any[]) => calls.map((c) => `${c.model}.${c.method}:${c.inTransaction === true}`);
+  const WRITES = [
+    'integrationConnection.create',
+    'integrationConnection.update',
+    'oAuthToken.deleteMany',
+    'oAuthToken.create',
+    'auditLog.create',
+  ];
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const writesOf = (calls: any[]) => calls.filter((c) => WRITES.includes(`${c.model}.${c.method}`));
+
+  afterEach(() => {
+    env.TWITCH_CLIENT_ID = ORIGINAL_TWITCH_CLIENT_ID;
+    env.TWITCH_CLIENT_SECRET = ORIGINAL_TWITCH_CLIENT_SECRET;
+    vi.unstubAllGlobals();
+  });
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  async function callback(app: any, cookieHeader: string, state: string) {
+    return app.inject({
+      method: 'GET',
+      url: `/integrations/twitch/callback?code=abc&state=${state}`,
+      headers: { cookie: cookieHeader },
+    });
+  }
+
+  it('a first connect creates the connection, token and audit row inside $transaction', async () => {
+    const { overrides } = integrationConnectionOverrides();
+    const { app, redis, prismaCalls } = await buildTestApp(overrides);
+    env.TWITCH_CLIENT_ID = 'test-twitch-client-id';
+    env.TWITCH_CLIENT_SECRET = 'test-twitch-client-secret';
+    stubTwitchFetch();
+    await seedPendingState(redis);
+    const { cookieHeader } = await loginAs(app, redis, { userId: INITIATOR_ID });
+
+    const res = await callback(app, cookieHeader, STATE);
+
+    expect(res.statusCode).toBe(302);
+    expect(names(writesOf(prismaCalls))).toEqual([
+      'integrationConnection.create:true',
+      'oAuthToken.create:true',
+      'auditLog.create:true',
+    ]);
+    await app.close();
+  });
+
+  it('a re-connect updates the row, replaces the token and audits inside $transaction', async () => {
+    const { overrides, rows } = integrationConnectionOverrides();
+    rows.set('conn-existing', {
+      id: 'conn-existing',
+      guildId: GUILD_ID,
+      provider: 'TWITCH',
+      status: 'ERROR',
+      externalAccountId: 'twitch-user-1',
+      externalAccountName: 'shroud',
+      deletedAt: null,
+    });
+    const { app, redis, prismaCalls } = await buildTestApp(overrides);
+    env.TWITCH_CLIENT_ID = 'test-twitch-client-id';
+    env.TWITCH_CLIENT_SECRET = 'test-twitch-client-secret';
+    stubTwitchFetch();
+    await seedPendingState(redis);
+    const { cookieHeader } = await loginAs(app, redis, { userId: INITIATOR_ID });
+
+    const res = await callback(app, cookieHeader, STATE);
+
+    expect(res.statusCode).toBe(302);
+    expect(names(writesOf(prismaCalls))).toEqual([
+      'integrationConnection.update:true',
+      'oAuthToken.deleteMany:true',
+      'oAuthToken.create:true',
+      'auditLog.create:true',
+    ]);
+    await app.close();
+  });
+
+  it('a failed token write errors, skips the audit row and leaves the earlier writes in the transaction', async () => {
+    const { overrides, rows } = integrationConnectionOverrides();
+    rows.set('conn-existing', {
+      id: 'conn-existing',
+      guildId: GUILD_ID,
+      provider: 'TWITCH',
+      status: 'ERROR',
+      externalAccountId: 'twitch-user-1',
+      externalAccountName: 'shroud',
+      deletedAt: null,
+    });
+    const { app, redis, prismaCalls } = await buildTestApp({
+      ...overrides,
+      oAuthToken: {
+        create: async () => {
+          throw new Error('token create failed');
+        },
+      },
+    });
+    env.TWITCH_CLIENT_ID = 'test-twitch-client-id';
+    env.TWITCH_CLIENT_SECRET = 'test-twitch-client-secret';
+    stubTwitchFetch();
+    await seedPendingState(redis);
+    const { cookieHeader } = await loginAs(app, redis, { userId: INITIATOR_ID });
+
+    const res = await callback(app, cookieHeader, STATE);
+
+    expect(res.statusCode).toBe(500);
+    // The update and the old token's delete went through the transaction client, so a real database rolls
+    // them back: the connection keeps its previous status and token instead of showing CONNECTED with none.
+    expect(names(writesOf(prismaCalls))).toEqual([
+      'integrationConnection.update:true',
+      'oAuthToken.deleteMany:true',
+      'oAuthToken.create:true',
+    ]);
+    await app.close();
+  });
+});

@@ -214,68 +214,74 @@ export default async function oauthIntegrationsRoutes(app: ZodFastifyInstance): 
         }
       }
 
-      // A re-connect of an account already linked to this guild updates that row in place instead of leaving
-      // it next to a second, now-stale-looking one — the multi-account model still allows several *different*
-      // accounts per guild/provider (`ProviderCard` renders a list), just not two rows for the same one.
-      // Scoped to this guild only: a generic connection has no global per-broadcaster chat subscription to collide
-      // across guilds, so there is no cross-guild guard to preserve here (nor to weaken).
-      const existingForAccount = externalAccountId
-        ? await app.prisma.integrationConnection.findFirst({
-            where: {
-              guildId: payload.guildId!,
-              provider: PROVIDER_ENUM_MAP[provider],
-              externalAccountId,
-              deletedAt: null,
-            },
-          })
-        : null;
+      // Encrypt before the transaction so it holds only database work.
+      const tokenData = {
+        accessTokenEnc: encryptSecret(token.accessToken),
+        refreshTokenEnc: token.refreshToken ? encryptSecret(token.refreshToken) : undefined,
+        tokenType: token.tokenType,
+        scopes: token.scopes,
+        expiresAt: token.expiresIn ? new Date(Date.now() + token.expiresIn * 1000) : undefined,
+      };
 
-      const connection = existingForAccount
-        ? await app.prisma.integrationConnection.update({
-            where: { id: existingForAccount.id },
-            data: {
-              status: 'CONNECTED',
-              externalAccountId,
-              externalAccountName,
-              connectedBy: payload.userId,
-              lastError: null,
-            },
-          })
-        : await app.prisma.integrationConnection.create({
-            data: {
-              guildId: payload.guildId!,
-              provider: PROVIDER_ENUM_MAP[provider],
-              status: 'CONNECTED',
-              config: {},
-              externalAccountId,
-              externalAccountName,
-              connectedBy: payload.userId,
-            },
-          });
+      // One transaction: by now the one-time state is consumed and the code exchanged, so a failure part-way
+      // must not leave a CONNECTED connection with no token (or, on a re-connect, with its old token deleted
+      // and no new one), or skip the audit row. The user has to restart the flow either way, but the
+      // connection is left as it was before.
+      await app.prisma.$transaction(async (tx) => {
+        // A re-connect of an account already linked to this guild updates that row in place instead of leaving
+        // it next to a second, now-stale-looking one — the multi-account model still allows several *different*
+        // accounts per guild/provider (`ProviderCard` renders a list), just not two rows for the same one.
+        // Scoped to this guild only: a generic connection has no global per-broadcaster chat subscription to
+        // collide across guilds, so there is no cross-guild guard to preserve here (nor to weaken).
+        const existingForAccount = externalAccountId
+          ? await tx.integrationConnection.findFirst({
+              where: {
+                guildId: payload.guildId!,
+                provider: PROVIDER_ENUM_MAP[provider],
+                externalAccountId,
+                deletedAt: null,
+              },
+            })
+          : null;
 
-      // `OAuthToken.connectionId` is unique (one token per connection) — a re-connect must clear the old
-      // token row before creating the new one, the same way as any re-link.
-      if (existingForAccount) {
-        await app.prisma.oAuthToken.deleteMany({ where: { connectionId: connection.id } });
-      }
-      await app.prisma.oAuthToken.create({
-        data: {
-          connectionId: connection.id,
-          accessTokenEnc: encryptSecret(token.accessToken),
-          refreshTokenEnc: token.refreshToken ? encryptSecret(token.refreshToken) : undefined,
-          tokenType: token.tokenType,
-          scopes: token.scopes,
-          expiresAt: token.expiresIn ? new Date(Date.now() + token.expiresIn * 1000) : undefined,
-        },
-      });
+        const saved = existingForAccount
+          ? await tx.integrationConnection.update({
+              where: { id: existingForAccount.id },
+              data: {
+                status: 'CONNECTED',
+                externalAccountId,
+                externalAccountName,
+                connectedBy: payload.userId,
+                lastError: null,
+              },
+            })
+          : await tx.integrationConnection.create({
+              data: {
+                guildId: payload.guildId!,
+                provider: PROVIDER_ENUM_MAP[provider],
+                status: 'CONNECTED',
+                config: {},
+                externalAccountId,
+                externalAccountName,
+                connectedBy: payload.userId,
+              },
+            });
 
-      await writeDashboardAudit(app.prisma, {
-        guildId: payload.guildId!,
-        actorId: payload.userId,
-        action: AuditAction.IntegrationConnect,
-        targetType: 'integration_connection',
-        targetId: connection.id,
-        after: { provider, externalAccountName },
+        // `OAuthToken.connectionId` is unique (one token per connection) — a re-connect must clear the old
+        // token row before creating the new one, the same way as any re-link.
+        if (existingForAccount) {
+          await tx.oAuthToken.deleteMany({ where: { connectionId: saved.id } });
+        }
+        await tx.oAuthToken.create({ data: { connectionId: saved.id, ...tokenData } });
+
+        await writeDashboardAudit(tx, {
+          guildId: payload.guildId!,
+          actorId: payload.userId,
+          action: AuditAction.IntegrationConnect,
+          targetType: 'integration_connection',
+          targetId: saved.id,
+          after: { provider, externalAccountName },
+        });
       });
 
       reply.redirect(`${env.DASHBOARD_URL}/dashboard/${payload.guildId}/integrations?connected=${provider}`);
