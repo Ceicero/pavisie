@@ -208,7 +208,11 @@
     "removedDeletedChannel": "Removed the sticky. That channel no longer exists.",
     "disabled": "Sticky messages are turned off for this server (community → sticky.enabled).",
     "missingEmbedPermission": "This sticky has an embed, but I don't have the Embed Links permission in that channel. Grant it, or remove the embed and use plain text only.",
-    "autoPublishConflict": "That channel is on the auto-publish list — a sticky there would get published to followers every single re-post. Remove it from auto-publish first (Community config → autoPublish), or pick a different channel."
+    "autoPublishConflict": "That channel is on the auto-publish list — a sticky there would get published to followers every single re-post. Remove it from auto-publish first (Community config → autoPublish), or pick a different channel.",
+    "modalTitle": "Sticky message",
+    "modalContentLabel": "Message text",
+    "modalEmbedTitleLabel": "Embed title (optional)",
+    "modalEmbedDescriptionLabel": "Embed description (optional)"
   },
   "channelauto": {
     "publish": {
