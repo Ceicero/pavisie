@@ -251,41 +251,45 @@ export default async function integrationsRoutes(app: ZodFastifyInstance): Promi
       }
 
       if (isWebhookProvider(provider)) {
-        const connection = await app.prisma.integrationConnection.create({
-          data: {
-            guildId,
-            provider: PROVIDER_ENUM_MAP[provider],
-            status: 'CONNECTED',
-            config: {},
-            connectedBy: session.userId,
-          },
-        });
-
         // `generic_webhook` is the only webhook-kind provider left (github/stripe were removed as connectable
         // providers 2026-09-02) — always a fresh per-guild secret + endpoint, unlike Stripe's old single shared
         // globally-verified endpoint.
         const secret = randomBytes(32).toString('hex');
-        const endpointRow = await app.prisma.webhookEndpoint.create({
-          data: {
+        const secretEnc = encryptSecret(secret);
+
+        // One transaction: a failure part-way can't leave a CONNECTED connection with no endpoint, or no audit row.
+        const { connection, endpointRow } = await app.prisma.$transaction(async (tx) => {
+          const createdConnection = await tx.integrationConnection.create({
+            data: {
+              guildId,
+              provider: PROVIDER_ENUM_MAP[provider],
+              status: 'CONNECTED',
+              config: {},
+              connectedBy: session.userId,
+            },
+          });
+          const createdEndpoint = await tx.webhookEndpoint.create({
+            data: {
+              guildId,
+              direction: 'INBOUND',
+              provider,
+              name: `${provider} webhook`,
+              secretEnc,
+              events: [],
+            },
+          });
+          await writeDashboardAudit(tx, {
             guildId,
-            direction: 'INBOUND',
-            provider,
-            name: `${provider} webhook`,
-            secretEnc: encryptSecret(secret),
-            events: [],
-          },
+            actorId: session.userId,
+            action: AuditAction.IntegrationConnect,
+            targetType: 'integration_connection',
+            targetId: createdConnection.id,
+            after: { provider },
+          });
+          return { connection: createdConnection, endpointRow: createdEndpoint };
         });
         const endpointDto: WebhookEndpointDto = toWebhookEndpointDto(endpointRow);
         const webhookUrl = `${env.API_BASE_URL ?? ''}${webhookPathFor(endpointRow.id)}`;
-
-        await writeDashboardAudit(app.prisma, {
-          guildId,
-          actorId: session.userId,
-          action: AuditAction.IntegrationConnect,
-          targetType: 'integration_connection',
-          targetId: connection.id,
-          after: { provider },
-        });
 
         // `secret` is returned exactly once here — it is never retrievable again (only the encrypted form is stored).
         return {
@@ -317,18 +321,19 @@ export default async function integrationsRoutes(app: ZodFastifyInstance): Promi
         throw new NotFoundError('Integration connection not found.');
       }
 
-      await app.prisma.integrationConnection.update({
-        where: { id: connectionId },
-        data: { status: 'DISCONNECTED' },
-      });
-      await app.prisma.oAuthToken.deleteMany({ where: { connectionId } });
-
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: AuditAction.IntegrationDisconnect,
-        targetType: 'integration_connection',
-        targetId: connectionId,
+      await app.prisma.$transaction(async (tx) => {
+        await tx.integrationConnection.update({
+          where: { id: connectionId },
+          data: { status: 'DISCONNECTED' },
+        });
+        await tx.oAuthToken.deleteMany({ where: { connectionId } });
+        await writeDashboardAudit(tx, {
+          guildId,
+          actorId: session.userId,
+          action: AuditAction.IntegrationDisconnect,
+          targetType: 'integration_connection',
+          targetId: connectionId,
+        });
       });
 
       return { ok: true };
