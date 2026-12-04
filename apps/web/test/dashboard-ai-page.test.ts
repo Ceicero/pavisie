@@ -15,6 +15,7 @@ import AiPage from '../src/app/dashboard/[guildId]/ai/page';
 const GUILD = 'g1';
 const SETTINGS_ERROR = 'settings failed';
 const USAGE_ERROR = 'usage failed';
+const PLUGINS_ERROR = 'plugins failed';
 
 const settingsFixture: AiSettingsDto = {
   guildId: GUILD,
@@ -154,6 +155,53 @@ describe('AI page error states', () => {
     });
     expect(html).not.toContain('Something went wrong');
     expect(html).not.toContain('Try again');
+    expect(html).toContain('Enable mention chat');
+    expect(html).toContain('Environment-key fallback');
+  });
+
+  it('shows only the plugins ErrorState when plugins fail and settings and usage loaded', () => {
+    const html = renderPage((client) => {
+      setQueryError(client, queryKeys.plugins(GUILD), new Error(PLUGINS_ERROR));
+      client.setQueryData(aiQueryKeys.settings(GUILD), settingsFixture);
+      client.setQueryData(aiQueryKeys.usage(GUILD, 30), usageFixture);
+    });
+    expect(count(html, 'Something went wrong')).toBe(1);
+    expect(count(html, PLUGINS_ERROR)).toBe(1);
+    expect(count(html, 'Try again')).toBe(1);
+    expect(html).not.toContain(SETTINGS_ERROR);
+    expect(html).not.toContain(USAGE_ERROR);
+    expect(html).not.toContain('Toggle AI assistant');
+    expect(html).toContain('Enable mention chat');
+    expect(html).toContain('Environment-key fallback');
+    expect(html).toContain('role="alert"');
+  });
+
+  it('shows three ErrorStates, not four, when plugins, settings, and usage all fail', () => {
+    const html = renderPage((client) => {
+      setQueryError(client, queryKeys.plugins(GUILD), new Error(PLUGINS_ERROR));
+      setQueryError(client, aiQueryKeys.settings(GUILD), new Error(SETTINGS_ERROR));
+      setQueryError(client, aiQueryKeys.usage(GUILD, 30), new Error(USAGE_ERROR));
+    });
+    expect(count(html, 'Something went wrong')).toBe(3);
+    expect(count(html, PLUGINS_ERROR)).toBe(1);
+    expect(count(html, SETTINGS_ERROR)).toBe(1);
+    expect(count(html, USAGE_ERROR)).toBe(1);
+    expect(count(html, 'Try again')).toBe(3);
+    expect(html).not.toContain('Toggle AI assistant');
+    expect(html).not.toContain('Enable mention chat');
+    expect(html).not.toContain('Environment-key fallback');
+  });
+
+  it('does not render ErrorState or the toggle while plugins are loading and settings and usage succeed', () => {
+    const html = renderPage((client) => {
+      setQueryPending(client, queryKeys.plugins(GUILD));
+      client.setQueryData(aiQueryKeys.settings(GUILD), settingsFixture);
+      client.setQueryData(aiQueryKeys.usage(GUILD, 30), usageFixture);
+    });
+    expect(html).not.toContain('Something went wrong');
+    expect(html).not.toContain('Try again');
+    expect(html).not.toContain(PLUGINS_ERROR);
+    expect(html).not.toContain('Toggle AI assistant');
     expect(html).toContain('Enable mention chat');
     expect(html).toContain('Environment-key fallback');
   });
