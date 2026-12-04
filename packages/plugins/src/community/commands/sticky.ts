@@ -98,16 +98,21 @@ function resolveTargetChannelId(c: CommandContext): string | null {
 }
 
 /** Builds the `/sticky set` editor modal (content textarea + embed title/description). */
-export function buildStickyModal(ownerId: string, channelId: string, cooldownSeconds: number): ModalBuilder {
+export function buildStickyModal(
+  t: (key: string, vars?: Record<string, string | number>) => string,
+  ownerId: string,
+  channelId: string,
+  cooldownSeconds: number,
+): ModalBuilder {
   const row = (input: TextInputBuilder) => new ActionRowBuilder<TextInputBuilder>().addComponents(input);
   return new ModalBuilder()
     .setCustomId(buildCustomId('community', 'sticky-modal', ownerId, channelId, cooldownSeconds))
-    .setTitle('Sticky message')
+    .setTitle(t('sticky.modalTitle'))
     .addComponents(
       row(
         new TextInputBuilder()
           .setCustomId('content')
-          .setLabel('Message text')
+          .setLabel(t('sticky.modalContentLabel'))
           .setStyle(TextInputStyle.Paragraph)
           .setRequired(false)
           .setMaxLength(STICKY_CONTENT_MAX),
@@ -115,7 +120,7 @@ export function buildStickyModal(ownerId: string, channelId: string, cooldownSec
       row(
         new TextInputBuilder()
           .setCustomId('embed_title')
-          .setLabel('Embed title (optional)')
+          .setLabel(t('sticky.modalEmbedTitleLabel'))
           .setStyle(TextInputStyle.Short)
           .setRequired(false)
           .setMaxLength(256),
@@ -123,7 +128,7 @@ export function buildStickyModal(ownerId: string, channelId: string, cooldownSec
       row(
         new TextInputBuilder()
           .setCustomId('embed_description')
-          .setLabel('Embed description (optional)')
+          .setLabel(t('sticky.modalEmbedDescriptionLabel'))
           .setStyle(TextInputStyle.Paragraph)
           .setRequired(false)
           .setMaxLength(4000),
@@ -165,7 +170,7 @@ async function handleSet(c: CommandContext): Promise<void> {
 
   // No content option opens the editor (embed title/description live there). Whitespace is not content.
   if (rawContent === null) {
-    await interaction.showModal(buildStickyModal(interaction.user.id, channelId, cooldownSeconds));
+    await interaction.showModal(buildStickyModal(t, interaction.user.id, channelId, cooldownSeconds));
     return;
   }
   const content = nonBlank(rawContent);

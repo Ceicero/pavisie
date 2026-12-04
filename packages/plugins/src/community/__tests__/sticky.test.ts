@@ -1,8 +1,10 @@
 import {
   ChannelType,
+  ComponentType,
   DiscordAPIError,
   PermissionFlagsBits,
   RESTJSONErrorCodes,
+  TextInputStyle,
   type Guild,
 } from 'discord.js';
 import type { Queue } from 'bullmq';
@@ -11,8 +13,11 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTestContext, type TestContextOverrides } from '../../sdk/testing';
 import { stickyChannelDeleteHandler, stickyMessageCreateHandler } from '../events/sticky';
 import { stickyRepostJob } from '../jobs/sticky-repost';
+import { buildStickyModal } from '../commands/sticky';
+import en from '../locales/en.json';
 import {
   StickyError,
+  STICKY_CONTENT_MAX,
   getStickyChannelIds,
   removeSticky,
   repostSticky,
@@ -819,5 +824,69 @@ describe('stickyChannelDeleteHandler (B7)', () => {
     await stickyChannelDeleteHandler.handler(ctx, { id: CHANNEL_ID, guild: { id: GUILD_ID } } as never);
 
     expect(await redis.get(stickyChannelsKey(GUILD_ID))).not.toBeNull();
+  });
+});
+
+/** Looks a dotted key up in the plugin's real `en.json` (these labels have no `{var}` placeholders). */
+function englishSticky(key: string): string {
+  const parts = key.split('.');
+  let node: unknown = en;
+  for (const part of parts) {
+    if (node && typeof node === 'object' && part in (node as Record<string, unknown>)) {
+      node = (node as Record<string, unknown>)[part];
+    } else {
+      return key;
+    }
+  }
+  return typeof node === 'string' ? node : key;
+}
+
+function modalTextInputs(modal: ReturnType<typeof buildStickyModal>) {
+  return modal.toJSON().components.map((row) => {
+    if (!('components' in row)) throw new Error('expected an action row');
+    const input = row.components[0];
+    if (!input || input.type !== ComponentType.TextInput) throw new Error('expected a text input');
+    return input;
+  });
+}
+
+describe('buildStickyModal', () => {
+  const ownerId = '400000000000000001';
+  const channelId = '500000000000000001';
+  const cooldownSeconds = 10;
+
+  it('reads the title and field labels from the translator, and English stays the original copy', () => {
+    const stub = buildStickyModal((key) => `T:${key}`, ownerId, channelId, cooldownSeconds);
+    const stubInputs = modalTextInputs(stub);
+    expect(stub.toJSON().title).toBe('T:sticky.modalTitle');
+    expect(stubInputs.map((input) => input.label)).toEqual([
+      'T:sticky.modalContentLabel',
+      'T:sticky.modalEmbedTitleLabel',
+      'T:sticky.modalEmbedDescriptionLabel',
+    ]);
+    expect(stub.toJSON().custom_id).toBe(`community:sticky-modal:${ownerId}:${channelId}:${cooldownSeconds}`);
+    expect(stubInputs.map((input) => input.custom_id)).toEqual(['content', 'embed_title', 'embed_description']);
+    expect(stubInputs.map((input) => input.style)).toEqual([
+      TextInputStyle.Paragraph,
+      TextInputStyle.Short,
+      TextInputStyle.Paragraph,
+    ]);
+    expect(stubInputs.map((input) => input.required)).toEqual([false, false, false]);
+    expect(stubInputs.map((input) => input.max_length)).toEqual([STICKY_CONTENT_MAX, 256, 4000]);
+
+    const english = buildStickyModal(englishSticky, ownerId, channelId, cooldownSeconds);
+    const englishInputs = modalTextInputs(english);
+    expect(english.toJSON().title).toBe(englishSticky('sticky.modalTitle'));
+    expect(englishInputs.map((input) => input.label)).toEqual([
+      englishSticky('sticky.modalContentLabel'),
+      englishSticky('sticky.modalEmbedTitleLabel'),
+      englishSticky('sticky.modalEmbedDescriptionLabel'),
+    ]);
+    expect(english.toJSON().title).toBe('Sticky message');
+    expect(englishInputs.map((input) => input.label)).toEqual([
+      'Message text',
+      'Embed title (optional)',
+      'Embed description (optional)',
+    ]);
   });
 });
