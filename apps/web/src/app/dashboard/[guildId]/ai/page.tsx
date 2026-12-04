@@ -106,6 +106,10 @@ export default function AiPage() {
         </AlertDescription>
       </Alert>
 
+      {pluginsQuery.error ? (
+        <ErrorState error={pluginsQuery.error} onRetry={() => pluginsQuery.refetch()} />
+      ) : null}
+
       <Card>
         <CardHeader>
           <CardTitle>Settings</CardTitle>
