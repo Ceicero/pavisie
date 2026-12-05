@@ -373,26 +373,33 @@ export default async function integrationsRoutes(app: ZodFastifyInstance): Promi
       const guildId = request.guildId!;
       const session = request.session!;
       const secret = randomBytes(32).toString('hex');
-      const row = await app.prisma.webhookEndpoint.create({
-        data: {
+      const secretEnc = encryptSecret(secret);
+      const row = await app.prisma.$transaction(async (tx) => {
+        const created = await tx.webhookEndpoint.create({
+          data: {
+            guildId,
+            direction: 'INBOUND',
+            provider: request.body.provider,
+            name: request.body.name,
+            events: request.body.events,
+            channelId: request.body.channelId,
+            requireTimestamp: request.body.requireTimestamp,
+            secretEnc,
+          },
+        });
+        await writeDashboardAudit(tx, {
           guildId,
-          direction: 'INBOUND',
-          provider: request.body.provider,
-          name: request.body.name,
-          events: request.body.events,
-          channelId: request.body.channelId,
-          requireTimestamp: request.body.requireTimestamp,
-          secretEnc: encryptSecret(secret),
-        },
-      });
-
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: AuditAction.IntegrationWebhookCreate,
-        targetType: 'webhook_endpoint',
-        targetId: row.id,
-        after: { name: row.name, provider: row.provider, requireTimestamp: row.requireTimestamp },
+          actorId: session.userId,
+          action: AuditAction.IntegrationWebhookCreate,
+          targetType: 'webhook_endpoint',
+          targetId: created.id,
+          after: {
+            name: created.name,
+            provider: created.provider,
+            requireTimestamp: created.requireTimestamp,
+          },
+        });
+        return created;
       });
 
       reply.status(201);
@@ -416,18 +423,21 @@ export default async function integrationsRoutes(app: ZodFastifyInstance): Promi
       });
       if (!existing) throw new NotFoundError('Webhook endpoint not found.');
 
-      const updated = await app.prisma.webhookEndpoint.update({
-        where: { id: endpointId },
-        data: { requireTimestamp: request.body.requireTimestamp },
-      });
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: AuditAction.IntegrationWebhookUpdate,
-        targetType: 'webhook_endpoint',
-        targetId: endpointId,
-        before: { requireTimestamp: existing.requireTimestamp },
-        after: { requireTimestamp: updated.requireTimestamp },
+      const updated = await app.prisma.$transaction(async (tx) => {
+        const row = await tx.webhookEndpoint.update({
+          where: { id: endpointId },
+          data: { requireTimestamp: request.body.requireTimestamp },
+        });
+        await writeDashboardAudit(tx, {
+          guildId,
+          actorId: session.userId,
+          action: AuditAction.IntegrationWebhookUpdate,
+          targetType: 'webhook_endpoint',
+          targetId: endpointId,
+          before: { requireTimestamp: existing.requireTimestamp },
+          after: { requireTimestamp: row.requireTimestamp },
+        });
+        return row;
       });
       return toWebhookEndpointDetailDto(updated);
     },
@@ -445,16 +455,18 @@ export default async function integrationsRoutes(app: ZodFastifyInstance): Promi
       });
       if (!existing) throw new NotFoundError('Webhook endpoint not found.');
 
-      await app.prisma.webhookEndpoint.update({
-        where: { id: endpointId },
-        data: { deletedAt: new Date(), enabled: false },
-      });
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: AuditAction.IntegrationWebhookDelete,
-        targetType: 'webhook_endpoint',
-        targetId: endpointId,
+      await app.prisma.$transaction(async (tx) => {
+        await tx.webhookEndpoint.update({
+          where: { id: endpointId },
+          data: { deletedAt: new Date(), enabled: false },
+        });
+        await writeDashboardAudit(tx, {
+          guildId,
+          actorId: session.userId,
+          action: AuditAction.IntegrationWebhookDelete,
+          targetType: 'webhook_endpoint',
+          targetId: endpointId,
+        });
       });
       reply.status(204);
       return null;
@@ -531,29 +543,32 @@ export default async function integrationsRoutes(app: ZodFastifyInstance): Promi
       }
       const config = { target: watchTarget, channelId, roleId: roleId ?? null, template: template ?? null };
 
-      const connection = await app.prisma.integrationConnection.create({
-        data: {
+      // The Twitch lookup above stays outside the transaction: only database work runs inside it.
+      const connection = await app.prisma.$transaction(async (tx) => {
+        const created = await tx.integrationConnection.create({
+          data: {
+            guildId,
+            provider: CANONICAL_PROVIDER_ENUM_MAP[provider],
+            label: watchTarget,
+            status: missingEnv.length === 0 ? 'CONNECTED' : 'ERROR',
+            config,
+            ...(twitchUser
+              ? { externalAccountId: twitchUser.id, externalAccountName: twitchUser.displayName }
+              : {}),
+            connectedBy: session.userId,
+            lastError:
+              missingEnv.length > 0 ? `Missing environment variable(s): ${missingEnv.join(', ')}.` : null,
+          },
+        });
+        await writeDashboardAudit(tx, {
           guildId,
-          provider: CANONICAL_PROVIDER_ENUM_MAP[provider],
-          label: watchTarget,
-          status: missingEnv.length === 0 ? 'CONNECTED' : 'ERROR',
-          config,
-          ...(twitchUser
-            ? { externalAccountId: twitchUser.id, externalAccountName: twitchUser.displayName }
-            : {}),
-          connectedBy: session.userId,
-          lastError:
-            missingEnv.length > 0 ? `Missing environment variable(s): ${missingEnv.join(', ')}.` : null,
-        },
-      });
-
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: AuditAction.IntegrationConnect,
-        targetType: 'integration_connection',
-        targetId: connection.id,
-        after: { provider, target: watchTarget, channelId },
+          actorId: session.userId,
+          action: AuditAction.IntegrationConnect,
+          targetType: 'integration_connection',
+          targetId: created.id,
+          after: { provider, target: watchTarget, channelId },
+        });
+        return created;
       });
 
       reply.status(201);
@@ -576,16 +591,18 @@ export default async function integrationsRoutes(app: ZodFastifyInstance): Promi
         throw new NotFoundError('Alert connection not found.');
       }
 
-      await app.prisma.integrationConnection.update({
-        where: { id: connectionId },
-        data: { status: 'DISCONNECTED', deletedAt: new Date() },
-      });
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: AuditAction.IntegrationDisconnect,
-        targetType: 'integration_connection',
-        targetId: connectionId,
+      await app.prisma.$transaction(async (tx) => {
+        await tx.integrationConnection.update({
+          where: { id: connectionId },
+          data: { status: 'DISCONNECTED', deletedAt: new Date() },
+        });
+        await writeDashboardAudit(tx, {
+          guildId,
+          actorId: session.userId,
+          action: AuditAction.IntegrationDisconnect,
+          targetType: 'integration_connection',
+          targetId: connectionId,
+        });
       });
 
       reply.status(204);
@@ -624,25 +641,28 @@ export default async function integrationsRoutes(app: ZodFastifyInstance): Promi
       }
 
       const secret = randomBytes(32).toString('hex');
-      const endpoint = await app.prisma.webhookEndpoint.create({
-        data: {
+      const secretEnc = encryptSecret(secret);
+      const endpoint = await app.prisma.$transaction(async (tx) => {
+        const created = await tx.webhookEndpoint.create({
+          data: {
+            guildId,
+            direction: 'OUTBOUND',
+            provider: 'generic',
+            name,
+            url,
+            events,
+            secretEnc,
+          },
+        });
+        await writeDashboardAudit(tx, {
           guildId,
-          direction: 'OUTBOUND',
-          provider: 'generic',
-          name,
-          url,
-          events,
-          secretEnc: encryptSecret(secret),
-        },
-      });
-
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: AuditAction.IntegrationWebhookCreate,
-        targetType: 'webhook_endpoint',
-        targetId: endpoint.id,
-        after: { name, events, direction: 'outbound' },
+          actorId: session.userId,
+          action: AuditAction.IntegrationWebhookCreate,
+          targetType: 'webhook_endpoint',
+          targetId: created.id,
+          after: { name, events, direction: 'outbound' },
+        });
+        return created;
       });
 
       reply.status(201);
@@ -662,16 +682,18 @@ export default async function integrationsRoutes(app: ZodFastifyInstance): Promi
       });
       if (!existing) throw new NotFoundError('Outbound webhook not found.');
 
-      await app.prisma.webhookEndpoint.update({
-        where: { id: endpointId },
-        data: { deletedAt: new Date(), enabled: false },
-      });
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: AuditAction.IntegrationWebhookDelete,
-        targetType: 'webhook_endpoint',
-        targetId: endpointId,
+      await app.prisma.$transaction(async (tx) => {
+        await tx.webhookEndpoint.update({
+          where: { id: endpointId },
+          data: { deletedAt: new Date(), enabled: false },
+        });
+        await writeDashboardAudit(tx, {
+          guildId,
+          actorId: session.userId,
+          action: AuditAction.IntegrationWebhookDelete,
+          targetType: 'webhook_endpoint',
+          targetId: endpointId,
+        });
       });
 
       reply.status(204);
