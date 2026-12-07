@@ -751,4 +751,188 @@ describe('integration routes write atomically in one transaction', () => {
     ]);
     await app.close();
   });
+
+  type WriteCase = {
+    name: string;
+    method: 'POST' | 'PATCH' | 'DELETE';
+    path: (id: string) => string;
+    payload?: Record<string, unknown>;
+    status: number;
+    write: string;
+    seed: 'webhook' | 'alert' | 'none';
+  };
+  const writeCases: WriteCase[] = [
+    {
+      name: 'inbound webhook create',
+      method: 'POST',
+      path: () => 'webhooks',
+      payload: { name: 'strict', requireTimestamp: true },
+      status: 201,
+      write: 'webhookEndpoint.create',
+      seed: 'none',
+    },
+    {
+      name: 'inbound webhook patch',
+      method: 'PATCH',
+      path: (id) => `webhooks/${id}`,
+      payload: { requireTimestamp: false },
+      status: 200,
+      write: 'webhookEndpoint.update',
+      seed: 'webhook',
+    },
+    {
+      name: 'inbound webhook delete',
+      method: 'DELETE',
+      path: (id) => `webhooks/${id}`,
+      status: 204,
+      write: 'webhookEndpoint.update',
+      seed: 'webhook',
+    },
+    {
+      name: 'alert create',
+      method: 'POST',
+      path: () => 'alerts',
+      payload: { provider: 'reddit', target: 'r/Some Sub', channelId: '888888888888888888' },
+      status: 201,
+      write: 'integrationConnection.create',
+      seed: 'none',
+    },
+    {
+      name: 'alert delete',
+      method: 'DELETE',
+      path: (id) => `alerts/${id}`,
+      status: 204,
+      write: 'integrationConnection.update',
+      seed: 'alert',
+    },
+    {
+      name: 'outbound webhook create',
+      method: 'POST',
+      path: () => 'outbound',
+      payload: { name: 'my hook', url: 'https://example.com/hook', events: ['ticket.opened'] },
+      status: 201,
+      write: 'webhookEndpoint.create',
+      seed: 'none',
+    },
+    {
+      name: 'outbound webhook delete',
+      method: 'DELETE',
+      path: (id) => `outbound/${id}`,
+      status: 204,
+      write: 'webhookEndpoint.update',
+      seed: 'webhook',
+    },
+  ];
+
+  type FnMap = Record<string, (...args: unknown[]) => unknown>;
+  /** Builds the app, seeds the row the case needs, clears recorded calls, applies `failing` overrides, sends the request. */
+  async function runWriteCase(c: WriteCase, failing: { webhookEndpoint?: FnMap; auditLog?: FnMap } = {}) {
+    const { overrides, rows } = integrationConnectionOverrides();
+    const webhook = webhookEndpointOverrides();
+    const auditLog: FnMap = {};
+    const ctx = await setupAuthedApp({ ...overrides, ...webhook, auditLog });
+    const headers = { cookie: ctx.cookieHeader, 'x-csrf-token': ctx.csrfToken };
+    const seedWebhook = async (url: string, payload: Record<string, unknown>) => {
+      const seeded = await ctx.app.inject({
+        method: 'POST',
+        url: `/guilds/${GUILD_ID}/integrations/${url}`,
+        headers,
+        payload,
+      });
+      return (seeded.json() as { id: string }).id;
+    };
+    let id = 'seed';
+    if (c.seed === 'alert') {
+      id = 'conn-alert';
+      rows.set(id, connectionRow({ id, guildId: GUILD_ID, provider: 'REDDIT', config: { target: 'r/x' } }));
+    } else if (c.seed === 'webhook') {
+      id = c.path('').startsWith('webhooks/')
+        ? await seedWebhook('webhooks', { name: 'seed' })
+        : await seedWebhook('outbound', {
+            name: 'seed',
+            url: 'https://example.com/seed',
+            events: ['ticket.opened'],
+          });
+    }
+    ctx.prismaCalls.length = 0;
+    Object.assign(webhook.webhookEndpoint, failing.webhookEndpoint);
+    Object.assign(auditLog, failing.auditLog);
+    const res = await ctx.app.inject({
+      method: c.method,
+      url: `/guilds/${GUILD_ID}/integrations/${c.path(id)}`,
+      headers,
+      ...(c.payload ? { payload: c.payload } : {}),
+    });
+    return { ...ctx, res };
+  }
+
+  it.each(writeCases)('$name writes then audits inside one transaction', async (c) => {
+    const { app, res, prismaCalls } = await runWriteCase(c);
+    expect(res.statusCode).toBe(c.status);
+    const writes = prismaCalls.filter((p) => [c.write, 'auditLog.create'].includes(`${p.model}.${p.method}`));
+    expect(names(writes)).toEqual([`${c.write}:true`, 'auditLog.create:true']);
+    await app.close();
+  });
+
+  it('inbound webhook create answers 500 and writes no audit row when the endpoint create fails', async () => {
+    const c = writeCases[0]!;
+    const { app, res, prismaCalls } = await runWriteCase(c, {
+      webhookEndpoint: {
+        create: async () => {
+          throw new Error('endpoint create failed');
+        },
+      },
+    });
+    expect(res.statusCode).toBe(500);
+    expect(prismaCalls.some((p) => p.model === 'auditLog' && p.method === 'create')).toBe(false);
+    expect(names(prismaCalls.filter((p) => p.method === 'create'))).toEqual(['webhookEndpoint.create:true']);
+    await app.close();
+  });
+
+  it('alert delete answers 500 and writes no audit row when the connection update fails', async () => {
+    const c = writeCases[4]!;
+    const { overrides, rows } = integrationConnectionOverrides();
+    rows.set(
+      'conn-alert',
+      connectionRow({ id: 'conn-alert', guildId: GUILD_ID, provider: 'REDDIT', config: {} }),
+    );
+    const { app, cookieHeader, csrfToken, prismaCalls } = await setupAuthedApp({
+      ...overrides,
+      integrationConnection: {
+        ...overrides.integrationConnection,
+        update: async () => {
+          throw new Error('connection update failed');
+        },
+      },
+    });
+    const res = await app.inject({
+      method: 'DELETE',
+      url: `/guilds/${GUILD_ID}/integrations/${c.path('conn-alert')}`,
+      headers: { cookie: cookieHeader, 'x-csrf-token': csrfToken },
+    });
+    expect(res.statusCode).toBe(500);
+    expect(prismaCalls.some((p) => p.model === 'auditLog' && p.method === 'create')).toBe(false);
+    expect(names(prismaCalls.filter((p) => p.method === 'update'))).toEqual([
+      'integrationConnection.update:true',
+    ]);
+    await app.close();
+  });
+
+  it('outbound delete answers 500 when the audit write fails, after the update ran on the tx client', async () => {
+    const c = writeCases[6]!;
+    const { app, res, prismaCalls } = await runWriteCase(c, {
+      auditLog: {
+        create: async () => {
+          throw new Error('audit write failed');
+        },
+      },
+    });
+    expect(res.statusCode).toBe(500);
+    // The endpoint update went through the transaction client, so a real database would roll it back.
+    expect(names(prismaCalls.filter((p) => p.method === 'update' || p.model === 'auditLog'))).toEqual([
+      'webhookEndpoint.update:true',
+      'auditLog.create:true',
+    ]);
+    await app.close();
+  });
 });
