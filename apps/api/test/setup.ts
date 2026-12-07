@@ -12,7 +12,6 @@ process.env.DISCORD_CLIENT_SECRET = process.env.DISCORD_CLIENT_SECRET ?? 'test-d
 process.env.DISCORD_OAUTH_REDIRECT_URI =
   process.env.DISCORD_OAUTH_REDIRECT_URI ?? 'http://localhost:3001/auth/discord/callback';
 process.env.TWITCH_EVENTSUB_SECRET = process.env.TWITCH_EVENTSUB_SECRET ?? 'twitch_test_secret';
-process.env.GITHUB_WEBHOOK_SECRET = process.env.GITHUB_WEBHOOK_SECRET ?? 'github_test_secret';
 process.env.CAPTCHA_PROVIDER = process.env.CAPTCHA_PROVIDER ?? 'turnstile';
 process.env.TURNSTILE_SITE_KEY = process.env.TURNSTILE_SITE_KEY ?? 'test-turnstile-site-key';
 process.env.TURNSTILE_SECRET = process.env.TURNSTILE_SECRET ?? 'test-turnstile-secret';

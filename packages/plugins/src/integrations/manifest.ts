@@ -50,7 +50,6 @@ export const manifest = defineManifest({
     'TWITCH_CLIENT_SECRET',
     'TWITCH_EVENTSUB_SECRET',
     'YOUTUBE_API_KEY',
-    'GITHUB_WEBHOOK_SECRET',
     'REDDIT_CLIENT_ID',
     'REDDIT_CLIENT_SECRET',
     'REDDIT_USER_AGENT',

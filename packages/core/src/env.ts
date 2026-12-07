@@ -123,7 +123,6 @@ const envSchema = z.object({
   TWITCH_EXTENSION_CLIENT_ID: z.string().optional(),
   TWITCH_EXTENSION_SECRET: z.string().optional(),
   YOUTUBE_API_KEY: z.string().optional(),
-  GITHUB_WEBHOOK_SECRET: z.string().optional(),
   REDDIT_CLIENT_ID: z.string().optional(),
   REDDIT_CLIENT_SECRET: z.string().optional(),
   REDDIT_USER_AGENT: z.string().optional(),
