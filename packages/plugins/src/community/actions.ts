@@ -98,7 +98,7 @@ async function editPollMessage(ctx: PluginContext, poll: Poll): Promise<Delivery
   const tallies = tallyPollFromRows(poll, options, votes);
   const payload = {
     embeds: [buildPollEmbed(poll, tallies, ctx.t)],
-    components: buildPollComponents(poll.id, options, poll.closed),
+    components: buildPollComponents(ctx.t, poll.id, options, poll.closed),
   };
   const logContext = { pollId: poll.id, guildId: poll.guildId, channelId: poll.channelId };
 

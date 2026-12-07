@@ -133,7 +133,7 @@ async function handleCreate(c: CommandContext): Promise<void> {
   const tallies = tallyPollFromRows(poll, poll.options, []);
   await interaction.reply({
     embeds: [buildPollEmbed(poll, tallies, t)],
-    components: buildPollComponents(poll.id, poll.options, false),
+    components: buildPollComponents(t, poll.id, poll.options, false),
   });
   const message = await interaction.fetchReply();
   await ctx.prisma.poll.update({ where: { id: poll.id }, data: { messageId: message.id } });

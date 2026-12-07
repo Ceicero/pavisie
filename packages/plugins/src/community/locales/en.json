@@ -26,7 +26,8 @@
     "embedNoOptions": "_No options._",
     "voteCountOne": "{count} vote",
     "voteCountOther": "{count} votes",
-    "votersMore": "+{count} more"
+    "votersMore": "+{count} more",
+    "selectPlaceholder": "Choose an option to vote"
   },
   "giveaway": {
     "emptyPrize": "The prize can't be empty.",

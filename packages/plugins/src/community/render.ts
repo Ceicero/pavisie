@@ -91,6 +91,7 @@ export function buildPollEmbed(
 }
 
 export function buildPollComponents(
+  t: (key: string, vars?: Record<string, string | number>) => string,
   pollId: string,
   options: PollOption[],
   closed: boolean,
@@ -114,7 +115,7 @@ export function buildPollComponents(
 
   const select = new StringSelectMenuBuilder()
     .setCustomId(buildCustomId('community', 'vote-select', pollId))
-    .setPlaceholder('Choose an option to vote')
+    .setPlaceholder(t('poll.selectPlaceholder'))
     .addOptions(
       sorted.map((opt, i) => ({
         label: truncate(`${i + 1}. ${opt.label}`, 100),
