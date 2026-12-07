@@ -37,9 +37,15 @@ function StatusRow({ ok, label, detail }: { ok: boolean; label: string; detail?:
 
 export function OverviewTab({ guildId }: OverviewTabProps) {
   const { data: plugins, isLoading: pluginsLoading, error: pluginsError, refetch } = usePlugins(guildId);
-  const { data: settings, isLoading: settingsLoading } = useEnforcerSettings(guildId);
+  const {
+    data: settings,
+    isLoading: settingsLoading,
+    error: settingsError,
+    refetch: refetchSettings,
+  } = useEnforcerSettings(guildId);
 
   if (pluginsError) return <ErrorState error={pluginsError} onRetry={() => refetch()} />;
+  if (settingsError) return <ErrorState error={settingsError} onRetry={() => refetchSettings()} />;
   if (pluginsLoading || settingsLoading || !plugins || !settings) {
     return (
       <div className="space-y-3">
