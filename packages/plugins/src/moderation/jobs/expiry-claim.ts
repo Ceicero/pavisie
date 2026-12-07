@@ -9,6 +9,14 @@ import type { PluginContext } from '../../sdk';
  */
 export const EXPIRY_CLAIM_TTL_MS = 120_000;
 
+/**
+ * The longest a holder keeps renewing its claim. A lift that has not settled by then is treated as hung (for example
+ * a Discord request that never returns): renewal stops, the claim runs out one lifetime later, and the next expire
+ * retry or sweep can lift the case. Without this cap a hung lift would hold the claim, and block every other runner,
+ * until the process restarted.
+ */
+export const EXPIRY_CLAIM_MAX_HOLD_MS = 15 * 60_000;
+
 /** Extends the claim only while `ARGV[1]` (this runner's token) still holds it. */
 const RENEW_CLAIM_SCRIPT = `
 if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('PEXPIRE', KEYS[1], ARGV[2]) end
@@ -46,16 +54,23 @@ export async function withExpiryClaim<T>(
   ctx: PluginContext,
   caseId: string,
   lift: () => Promise<T>,
-  options: { ttlMs?: number } = {},
+  options: { ttlMs?: number; maxHoldMs?: number } = {},
 ): Promise<ExpiryClaimResult<T>> {
   const ttlMs = options.ttlMs ?? EXPIRY_CLAIM_TTL_MS;
+  const maxHoldMs = options.maxHoldMs ?? EXPIRY_CLAIM_MAX_HOLD_MS;
   const key = expiryClaimKey(caseId);
   const token = randomUUID();
   const acquired = await ctx.redis.set(key, token, 'PX', ttlMs, 'NX');
   if (acquired !== 'OK') return { ran: false, reason: 'claimed' };
-  // Keep the claim alive while the lift runs, so a slow lift is never joined by a second runner.
+  // Keep the claim alive while the lift runs, so a slow lift is never joined by a second runner, but stop after
+  // maxHoldMs so a hung lift cannot hold the case forever.
+  const acquiredAt = Date.now();
   const heartbeat = setInterval(
     () => {
+      if (Date.now() - acquiredAt >= maxHoldMs) {
+        clearInterval(heartbeat);
+        return;
+      }
       void ctx.redis.eval(RENEW_CLAIM_SCRIPT, 1, key, token, String(ttlMs)).catch(() => undefined);
     },
     Math.max(1, Math.floor(ttlMs / 3)),

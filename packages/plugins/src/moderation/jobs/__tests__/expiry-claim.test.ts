@@ -287,4 +287,28 @@ describe('expiry claim: the expire job and the sweep overlapping on one temp ban
     expect(secondRunner).toEqual({ ran: false, reason: 'claimed' });
     expect(await world.ctx.redis.get(expiryClaimKey(CASE_ID))).toBeNull();
   });
+
+  it('stops renewing a lift that outlives the hold cap, so a hung lift does not block the case forever', async () => {
+    const world = buildWorld();
+    let release: () => void = () => undefined;
+    const hung = withExpiryClaim(
+      world.ctx,
+      CASE_ID,
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+      { ttlMs: 40, maxHoldMs: 60 },
+    );
+
+    // Past the hold cap plus one lifetime, the claim has run out although the first lift never settled.
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const lifts: string[] = [];
+    const second = await withExpiryClaim(world.ctx, CASE_ID, async () => lifts.push('second'), { ttlMs: 40 });
+
+    expect(second).toEqual({ ran: true, value: 1 });
+    expect(lifts).toEqual(['second']);
+    release();
+    await hung;
+  });
 });
