@@ -238,7 +238,7 @@ export const birthdayAnnounceJob: PluginJob = {
         if (logging) {
           await logging
             .log(guild.id, 'bot.error', {
-              title: 'Birthday announcement failed',
+              title: ctx.t('logs.birthdayFailedTitle'),
               description: err instanceof Error ? err.message : String(err),
             })
             .catch(() => undefined);

@@ -320,5 +320,19 @@
     "cfgAllowSelfService": "Self-service",
     "cfgMessage": "Message",
     "cfgCount": "Registered birthdays"
+  },
+  "logs": {
+    "autoPublishPausedTitle": "Auto-publish paused",
+    "autoPublishHourlyLimit": "Discord allows 10 published messages per hour in this channel; {channel} hit that limit, so this message was not published automatically. It can still be published manually, and auto-publish resumes next hour.",
+    "autoPublishLimitBatch": "Discord limits publishing to 10 messages per hour per announcement channel; {channel} hit that limit, so some messages were not published. They can still be published manually.",
+    "autoPublishSkippedTitle": "Auto-publish skipped",
+    "autoPublishNoPermission": "I can't publish other members' messages in {channel} — I need the Manage Messages permission there. Only my own announcements are published until then.",
+    "autoPublishFailedTitle": "Auto-publish failed",
+    "autoPublishFailed": "Publishing a message in {channel} failed: {error}",
+    "autoThreadFailedTitle": "Auto-thread failed",
+    "autoThreadNoPermission": "I couldn't create a thread in {channel} — I need Create Public Threads (and Send Messages in Threads) there.",
+    "autoThreadFailed": "Creating a thread in {channel} failed: {error}",
+    "stickyFailedTitle": "Sticky message failed",
+    "birthdayFailedTitle": "Birthday announcement failed"
   }
 }

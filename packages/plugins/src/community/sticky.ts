@@ -228,7 +228,11 @@ async function reportStickySendFailure(
   const logging = ctx.services.get('logging');
   if (logging) {
     try {
-      await logging.log(guildId, 'bot.error', { channelId, title: 'Sticky message failed', description });
+      await logging.log(guildId, 'bot.error', {
+        channelId,
+        title: ctx.t('logs.stickyFailedTitle'),
+        description,
+      });
     } catch {
       // Logging is best-effort; never let it break the repost flow.
     }

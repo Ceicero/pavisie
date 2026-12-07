@@ -3,7 +3,8 @@ import { ChannelType } from 'discord.js';
 import { describe, expect, it, vi } from 'vitest';
 import type { CommunityEvent, Giveaway, Poll, ScheduledAnnouncement } from '@pavisie/database';
 import { createTestContext, type PrismaStubOverrides } from '../../sdk/testing';
-import type { PluginContext } from '../../sdk';
+import { registerPluginLocales, type PluginContext } from '../../sdk';
+import en from '../locales/en.json';
 import { runAnnouncement } from '../actions';
 import { configSchema, type CommunityConfig } from '../manifest';
 import { announcementRunJob } from '../jobs/announcement-run';
@@ -13,6 +14,9 @@ import { catchUpCommunitySchedules, communityCatchupJob } from '../jobs/communit
 import { eventReminderJob } from '../jobs/event-reminder';
 import { giveawayEndJob } from '../jobs/giveaway-end';
 import { pollEndJob } from '../jobs/poll-end';
+
+/** Real community catalog translator, so staff log titles resolve the way production `ctx.t` does. */
+const communityT = registerPluginLocales('community', { en });
 
 function discordError(code: number, message = `Discord ${code}`): Error {
   return Object.assign(new Error(message), { code });
@@ -980,6 +984,7 @@ describe('birthday announce edges', () => {
           },
         } as never,
         isEnabled: async () => true,
+        t: communityT,
       },
     });
     ctx.services.register('logging', {

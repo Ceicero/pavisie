@@ -81,8 +81,8 @@ async function handleAutoPublish(ctx: PluginContext, message: Message<true>): Pr
       autoPublishWarnedKey(channelId),
       message.guildId,
       channelId,
-      'Auto-publish paused',
-      `Discord allows 10 published messages per hour in this channel; <#${channelId}> hit that limit, so this message was not published automatically. It can still be published manually, and auto-publish resumes next hour.`,
+      ctx.t('logs.autoPublishPausedTitle'),
+      ctx.t('logs.autoPublishHourlyLimit', { channel: `<#${channelId}>` }),
     );
     return;
   }
@@ -97,8 +97,8 @@ async function handleAutoPublish(ctx: PluginContext, message: Message<true>): Pr
         autoPublishWarnedKey(channelId),
         message.guildId,
         channelId,
-        'Auto-publish skipped',
-        `I can't publish other members' messages in <#${channelId}> — I need the Manage Messages permission there. Only my own announcements are published until then.`,
+        ctx.t('logs.autoPublishSkippedTitle'),
+        ctx.t('logs.autoPublishNoPermission', { channel: `<#${channelId}>` }),
       );
       return;
     }
@@ -108,8 +108,8 @@ async function handleAutoPublish(ctx: PluginContext, message: Message<true>): Pr
         autoPublishWarnedKey(channelId),
         message.guildId,
         channelId,
-        'Auto-publish paused',
-        `Discord limits publishing to 10 messages per hour per announcement channel; <#${channelId}> hit that limit, so some messages were not published. They can still be published manually.`,
+        ctx.t('logs.autoPublishPausedTitle'),
+        ctx.t('logs.autoPublishLimitBatch', { channel: `<#${channelId}>` }),
       );
       return;
     }
@@ -118,8 +118,11 @@ async function handleAutoPublish(ctx: PluginContext, message: Message<true>): Pr
       autoPublishWarnedKey(channelId),
       message.guildId,
       channelId,
-      'Auto-publish failed',
-      `Publishing a message in <#${channelId}> failed: ${err instanceof Error ? err.message : String(err)}`,
+      ctx.t('logs.autoPublishFailedTitle'),
+      ctx.t('logs.autoPublishFailed', {
+        channel: `<#${channelId}>`,
+        error: err instanceof Error ? err.message : String(err),
+      }),
     );
   }
 }
@@ -154,10 +157,13 @@ async function handleAutoThread(
       autoThreadWarnedKey(channelId),
       message.guildId,
       channelId,
-      'Auto-thread failed',
+      ctx.t('logs.autoThreadFailedTitle'),
       isMissingPermissionsError(err)
-        ? `I couldn't create a thread in <#${channelId}> — I need Create Public Threads (and Send Messages in Threads) there.`
-        : `Creating a thread in <#${channelId}> failed: ${err instanceof Error ? err.message : String(err)}`,
+        ? ctx.t('logs.autoThreadNoPermission', { channel: `<#${channelId}>` })
+        : ctx.t('logs.autoThreadFailed', {
+            channel: `<#${channelId}>`,
+            error: err instanceof Error ? err.message : String(err),
+          }),
     );
   }
 }
