@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChannelType, MessageFlagsBitField } from 'discord.js';
+import { registerPluginLocales } from '../../sdk';
 import { createTestContext } from '../../sdk/testing';
+import en from '../locales/en.json';
 import { configSchema, type AutoThreadRule } from '../manifest';
 import {
   autoPublishBudgetKey,
@@ -19,6 +21,22 @@ import { channelAutomationsHandler } from '../events/channel-automations';
 import { stickyOwnMessageKey } from '../sticky-keys';
 
 const BOT_ID = 'bot1';
+
+/** Proves a log title/description was resolved from a catalog key (and its vars), not a hardcoded string. */
+function stubT(key: string, vars?: Record<string, string | number>): string {
+  return `T:${key}:${JSON.stringify(vars ?? {})}`;
+}
+
+/** Production translator: plugin bundle first, then core, with `{name}` interpolation. */
+const communityT = registerPluginLocales('community', { en });
+
+function attachLog(services: ReturnType<typeof createTestContext>['services']) {
+  const log = vi.fn<(guildId: string, kind: string, payload: unknown) => Promise<void>>(
+    async () => undefined,
+  );
+  services.register('logging', { log } as unknown as NonNullable<ReturnType<typeof services.get<'logging'>>>);
+  return log;
+}
 
 function publishCandidate(over: Partial<Parameters<typeof shouldAutoPublish>[0]> = {}) {
   return {
@@ -232,12 +250,8 @@ describe('channelAutomationsHandler', () => {
     const { ctx, redis, services } = createTestContext({
       config: { autoPublish: { channelIds: ['c1'], includeBots: false }, autoThreads: [] },
     });
-    const log = vi.fn<(guildId: string, kind: string, payload: unknown) => Promise<void>>(
-      async () => undefined,
-    );
-    services.register('logging', { log } as unknown as NonNullable<
-      ReturnType<typeof services.get<'logging'>>
-    >);
+    ctx.t = stubT;
+    const log = attachLog(services);
     const crosspost = vi.fn(async () => {
       throw Object.assign(new Error('Missing Permissions'), { code: 50013 });
     });
@@ -249,6 +263,11 @@ describe('channelAutomationsHandler', () => {
     expect(await redis.get(autoPublishWarnedKey('c1'))).toBe('1');
     expect(log).toHaveBeenCalledTimes(1);
     expect(log.mock.calls[0]?.[1]).toBe('bot.error');
+    expect(log.mock.calls[0]?.[2]).toEqual({
+      channelId: 'c1',
+      title: stubT('logs.autoPublishSkippedTitle'),
+      description: stubT('logs.autoPublishNoPermission', { channel: '<#c1>' }),
+    });
     expect(await redis.get(autoPublishCountKey('g1', utcDayKey()))).toBeNull();
   });
 
@@ -256,10 +275,8 @@ describe('channelAutomationsHandler', () => {
     const { ctx, redis, services } = createTestContext({
       config: { autoPublish: { channelIds: ['c1'], includeBots: false }, autoThreads: [] },
     });
-    const log = vi.fn(async () => undefined);
-    services.register('logging', { log } as unknown as NonNullable<
-      ReturnType<typeof services.get<'logging'>>
-    >);
+    ctx.t = stubT;
+    const log = attachLog(services);
     const crosspost = vi.fn(async () => undefined);
 
     for (let i = 0; i < 10; i++) {
@@ -272,6 +289,11 @@ describe('channelAutomationsHandler', () => {
     await channelAutomationsHandler.handler(ctx, fakeMessage({ id: 'm10', crosspost }));
     expect(crosspost).toHaveBeenCalledTimes(10);
     expect(log).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls[0]?.[2]).toEqual({
+      channelId: 'c1',
+      title: stubT('logs.autoPublishPausedTitle'),
+      description: stubT('logs.autoPublishHourlyLimit', { channel: '<#c1>' }),
+    });
     expect(await redis.get(autoPublishWarnedKey('c1'))).toBe('1');
     expect(Number(await redis.get(autoPublishBudgetKey('c1')))).toBe(11);
 
@@ -351,12 +373,14 @@ describe('channelAutomationsHandler', () => {
   });
 
   it('warns once per hour when thread creation fails', async () => {
-    const { ctx, redis } = createTestContext({
+    const { ctx, redis, services } = createTestContext({
       config: {
         autoPublish: { channelIds: [], includeBots: false },
         autoThreads: [rule({ channelId: 'c2' })],
       },
     });
+    ctx.t = stubT;
+    const log = attachLog(services);
     const startThread = vi.fn(async () => {
       throw Object.assign(new Error('Missing Permissions'), { code: 50013 });
     });
@@ -364,6 +388,13 @@ describe('channelAutomationsHandler', () => {
     await expect(channelAutomationsHandler.handler(ctx, msg())).resolves.toBeUndefined();
     await expect(channelAutomationsHandler.handler(ctx, msg())).resolves.toBeUndefined();
     expect(await redis.get(autoThreadWarnedKey('c2'))).toBe('1');
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls[0]?.[1]).toBe('bot.error');
+    expect(log.mock.calls[0]?.[2]).toEqual({
+      channelId: 'c2',
+      title: stubT('logs.autoThreadFailedTitle'),
+      description: stubT('logs.autoThreadNoPermission', { channel: '<#c2>' }),
+    });
   });
 
   it('does nothing when neither automation is configured', async () => {
@@ -371,5 +402,120 @@ describe('channelAutomationsHandler', () => {
     const crosspost = vi.fn(async () => undefined);
     await channelAutomationsHandler.handler(ctx, fakeMessage({ crosspost }));
     expect(crosspost).not.toHaveBeenCalled();
+  });
+
+  it('logs a crosspost-limit pause from the catalog keys', async () => {
+    const { ctx, services } = createTestContext({
+      config: { autoPublish: { channelIds: ['c1'], includeBots: false }, autoThreads: [] },
+    });
+    ctx.t = stubT;
+    const log = attachLog(services);
+    await channelAutomationsHandler.handler(
+      ctx,
+      fakeMessage({
+        crosspost: async () => {
+          throw Object.assign(new Error('slow down'), { status: 429 });
+        },
+      }),
+    );
+    expect(log.mock.calls[0]?.[2]).toEqual({
+      channelId: 'c1',
+      title: stubT('logs.autoPublishPausedTitle'),
+      description: stubT('logs.autoPublishLimitBatch', { channel: '<#c1>' }),
+    });
+  });
+
+  it('logs a generic auto-publish failure from the catalog keys', async () => {
+    const { ctx, services } = createTestContext({
+      config: { autoPublish: { channelIds: ['c1'], includeBots: false }, autoThreads: [] },
+    });
+    ctx.t = stubT;
+    const log = attachLog(services);
+    await channelAutomationsHandler.handler(
+      ctx,
+      fakeMessage({
+        crosspost: async () => {
+          throw new Error('nope');
+        },
+      }),
+    );
+    expect(log.mock.calls[0]?.[2]).toEqual({
+      channelId: 'c1',
+      title: stubT('logs.autoPublishFailedTitle'),
+      description: stubT('logs.autoPublishFailed', { channel: '<#c1>', error: 'nope' }),
+    });
+  });
+
+  it('logs a generic auto-thread failure from the catalog keys', async () => {
+    const { ctx, services } = createTestContext({
+      config: {
+        autoPublish: { channelIds: [], includeBots: false },
+        autoThreads: [rule({ channelId: 'c2' })],
+      },
+    });
+    ctx.t = stubT;
+    const log = attachLog(services);
+    await channelAutomationsHandler.handler(
+      ctx,
+      fakeMessage({
+        channelId: 'c2',
+        channelType: ChannelType.GuildText,
+        startThread: async () => {
+          throw new Error('nope');
+        },
+      }),
+    );
+    expect(log.mock.calls[0]?.[2]).toEqual({
+      channelId: 'c2',
+      title: stubT('logs.autoThreadFailedTitle'),
+      description: stubT('logs.autoThreadFailed', { channel: '<#c2>', error: 'nope' }),
+    });
+  });
+
+  it('resolves auto-publish and auto-thread log copy to the original English strings', async () => {
+    const { ctx, services } = createTestContext({
+      config: { autoPublish: { channelIds: ['c1'], includeBots: false }, autoThreads: [] },
+    });
+    ctx.t = communityT;
+    const log = attachLog(services);
+    await channelAutomationsHandler.handler(
+      ctx,
+      fakeMessage({
+        crosspost: async () => {
+          throw Object.assign(new Error('Missing Permissions'), { code: 50013 });
+        },
+      }),
+    );
+    expect(log.mock.calls[0]?.[2]).toEqual({
+      channelId: 'c1',
+      title: 'Auto-publish skipped',
+      description:
+        "I can't publish other members' messages in <#c1> — I need the Manage Messages permission there. Only my own announcements are published until then.",
+    });
+
+    const channel = '<#c1>';
+    const error = 'nope';
+    expect(communityT('logs.autoPublishPausedTitle')).toBe('Auto-publish paused');
+    expect(communityT('logs.autoPublishSkippedTitle')).toBe('Auto-publish skipped');
+    expect(communityT('logs.autoPublishFailedTitle')).toBe('Auto-publish failed');
+    expect(communityT('logs.autoThreadFailedTitle')).toBe('Auto-thread failed');
+    expect(communityT('logs.autoPublishHourlyLimit', { channel })).toBe(
+      `Discord allows 10 published messages per hour in this channel; ${channel} hit that limit, so this message was not published automatically. It can still be published manually, and auto-publish resumes next hour.`,
+    );
+    expect(communityT('logs.autoPublishLimitBatch', { channel })).toBe(
+      `Discord limits publishing to 10 messages per hour per announcement channel; ${channel} hit that limit, so some messages were not published. They can still be published manually.`,
+    );
+    expect(communityT('logs.autoPublishNoPermission', { channel })).toBe(
+      `I can't publish other members' messages in ${channel} — I need the Manage Messages permission there. Only my own announcements are published until then.`,
+    );
+    expect(communityT('logs.autoPublishFailed', { channel, error })).toBe(
+      `Publishing a message in ${channel} failed: ${error}`,
+    );
+    expect(communityT('logs.autoThreadNoPermission', { channel })).toBe(
+      `I couldn't create a thread in ${channel} — I need Create Public Threads (and Send Messages in Threads) there.`,
+    );
+    expect(communityT('logs.autoThreadFailed', { channel, error })).toBe(
+      `Creating a thread in ${channel} failed: ${error}`,
+    );
   });
 });

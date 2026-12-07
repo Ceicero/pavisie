@@ -370,6 +370,11 @@ describe('repostSticky — overlap lock (B3)', () => {
   });
 });
 
+/** Proves a log title was resolved from a catalog key, not a hardcoded string. */
+function stubT(key: string, vars?: Record<string, string | number>): string {
+  return `T:${key}:${JSON.stringify(vars ?? {})}`;
+}
+
 describe('repostSticky — send failures and permission pre-checks (B6)', () => {
   it('wraps a channel.send failure: returns null without throwing, logs once per channel per hour', async () => {
     const channel = fakeChannel({
@@ -379,17 +384,51 @@ describe('repostSticky — send failures and permission pre-checks (B6)', () => 
     });
     const guild = fakeGuild(channel);
     const { ctx, services } = buildCtx(guild);
-    const log = vi.fn(async () => undefined);
+    ctx.t = stubT;
+    const log = vi.fn<(guildId: string, kind: string, payload: unknown) => Promise<void>>(
+      async () => undefined,
+    );
     services.register('logging', { log } as unknown as NonNullable<
       ReturnType<typeof services.get<'logging'>>
     >);
 
     await expect(repostSticky(ctx, guild, stickyRow)).resolves.toBeNull();
     expect(log).toHaveBeenCalledTimes(1);
+    expect(log.mock.calls[0]?.[1]).toBe('bot.error');
+    expect(log.mock.calls[0]?.[2]).toEqual({
+      channelId: CHANNEL_ID,
+      title: stubT('logs.stickyFailedTitle'),
+      description: `Posting the sticky in <#${CHANNEL_ID}> failed: boom`,
+    });
 
     // A second failure for the same channel within the hour doesn't log again.
     await expect(repostSticky(ctx, guild, stickyRow)).resolves.toBeNull();
     expect(log).toHaveBeenCalledTimes(1);
+  });
+
+  it('logs the original English sticky failure title from the catalog', async () => {
+    const channel = fakeChannel({
+      send: vi.fn(async () => {
+        throw new Error('boom');
+      }),
+    });
+    const guild = fakeGuild(channel);
+    const { ctx, services } = buildCtx(guild);
+    ctx.t = englishSticky;
+    const log = vi.fn<(guildId: string, kind: string, payload: unknown) => Promise<void>>(
+      async () => undefined,
+    );
+    services.register('logging', { log } as unknown as NonNullable<
+      ReturnType<typeof services.get<'logging'>>
+    >);
+
+    await expect(repostSticky(ctx, guild, stickyRow)).resolves.toBeNull();
+    expect(log.mock.calls[0]?.[2]).toEqual({
+      channelId: CHANNEL_ID,
+      title: 'Sticky message failed',
+      description: `Posting the sticky in <#${CHANNEL_ID}> failed: boom`,
+    });
+    expect(englishSticky('logs.stickyFailedTitle')).toBe('Sticky message failed');
   });
 
   it("refuses to post an embed sticky without Embed Links, leaving the channel's old copy untouched", async () => {
@@ -865,7 +904,11 @@ describe('buildStickyModal', () => {
       'T:sticky.modalEmbedDescriptionLabel',
     ]);
     expect(stub.toJSON().custom_id).toBe(`community:sticky-modal:${ownerId}:${channelId}:${cooldownSeconds}`);
-    expect(stubInputs.map((input) => input.custom_id)).toEqual(['content', 'embed_title', 'embed_description']);
+    expect(stubInputs.map((input) => input.custom_id)).toEqual([
+      'content',
+      'embed_title',
+      'embed_description',
+    ]);
     expect(stubInputs.map((input) => input.style)).toEqual([
       TextInputStyle.Paragraph,
       TextInputStyle.Short,
