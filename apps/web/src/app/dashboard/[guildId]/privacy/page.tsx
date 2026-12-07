@@ -79,7 +79,12 @@ export default function PrivacyPage() {
   const { guildId } = useParams<{ guildId: string }>();
   const { data: retention, isLoading, error, refetch } = useRetention(guildId);
   const updateRetention = useUpdateRetention(guildId);
-  const { data: requests, refetch: refetchRequests } = useDataRequests(guildId);
+  const {
+    data: requests,
+    error: requestsError,
+    isLoading: requestsLoading,
+    refetch: refetchRequests,
+  } = useDataRequests(guildId);
   const requestExport = useRequestDataExport(guildId);
   const requestDelete = useRequestDataDelete(guildId);
   const { toast } = useToast();
@@ -215,7 +220,15 @@ export default function PrivacyPage() {
             {requestExport.isPending ? 'Requesting…' : 'Request export'}
           </Button>
 
-          {requests && requests.length > 0 ? (
+          {requestsError ? (
+            <ErrorState error={requestsError} onRetry={() => refetchRequests()} />
+          ) : requestsLoading ? (
+            <div className="space-y-3">
+              {Array.from({ length: 3 }).map((_, i) => (
+                <Skeleton key={i} className="h-10 w-full" />
+              ))}
+            </div>
+          ) : requests && requests.length > 0 ? (
             <div className="space-y-2 pt-2">
               {requests.map((req) => (
                 <div
