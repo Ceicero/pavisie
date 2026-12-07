@@ -7,6 +7,7 @@ import {
   buildEventComponents,
   buildEventEmbed,
   buildGiveawayComponents,
+  buildPollComponents,
   buildPollEmbed,
   buildSuggestionEmbed,
   summarizeRsvps,
@@ -733,5 +734,61 @@ describe('buildEventComponents', () => {
 
   it('returns no buttons once the event is cancelled', () => {
     expect(buildEventComponents('ev-1', realT, true)).toEqual([]);
+  });
+});
+
+function pollOptions(count: number): PollOption[] {
+  return Array.from({ length: count }, (_, i) =>
+    option({ id: `opt-${i + 1}`, label: `Choice ${i + 1}`, position: i }),
+  );
+}
+
+type SelectJson = {
+  placeholder?: string;
+  custom_id?: string;
+  options?: { label?: string; value?: string }[];
+};
+
+describe('buildPollComponents', () => {
+  const stubT = (key: string) => `T:${key}`;
+
+  it('translates the select placeholder when there are more than five options', () => {
+    const options = pollOptions(6);
+    const rows = buildPollComponents(stubT, 'poll-1', options, false);
+    const select = rows[0]?.components[0]?.toJSON() as SelectJson;
+
+    expect(rows).toHaveLength(1);
+    expect(select.placeholder).toBe('T:poll.selectPlaceholder');
+    expect(select.custom_id).toBe('community:vote-select:poll-1');
+    expect(select.options?.map((opt) => [opt.label, opt.value])).toEqual(
+      options.map((opt, i) => [`${i + 1}. ${opt.label}`, opt.id]),
+    );
+  });
+
+  it('keeps the English placeholder byte-identical', () => {
+    const rows = buildPollComponents(realT, 'poll-1', pollOptions(6), false);
+    const select = rows[0]?.components[0]?.toJSON() as SelectJson;
+
+    expect(realT('poll.selectPlaceholder')).toBe('Choose an option to vote');
+    expect(select.placeholder).toBe('Choose an option to vote');
+  });
+
+  it('returns a button row when there are five or fewer options', () => {
+    const options = pollOptions(5);
+    const rows = buildPollComponents(stubT, 'poll-1', options, false);
+    const buttons = buttonsOf(rows);
+
+    expect(rows).toHaveLength(1);
+    expect(buttons).toHaveLength(5);
+    expect(buttons.map((button) => button.custom_id)).toEqual(
+      options.map((opt) => `community:vote:poll-1:${opt.id}`),
+    );
+    expect(buttons.map((button) => button.label)).toEqual(options.map((opt, i) => `${i + 1}. ${opt.label}`));
+    expect(buttons.every((button) => button.style === ButtonStyle.Primary)).toBe(true);
+  });
+
+  it('returns no components once the poll is closed', () => {
+    expect(buildPollComponents(stubT, 'poll-1', pollOptions(6), true)).toEqual([]);
+    expect(buildPollComponents(stubT, 'poll-1', pollOptions(2), true)).toEqual([]);
   });
 });
