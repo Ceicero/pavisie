@@ -36,6 +36,8 @@ function build(rows: unknown[], members: Record<string, Error | ReturnType<typeo
     prismaOverrides: {
       moderationCase: {
         findMany: async () => rows,
+        // The sweep re-reads each case under its expiry claim; every row it was handed is still open.
+        findUnique: async ({ where }: any) => ({ id: where.id, expiredAt: null, deletedAt: null }),
         updateMany: async (args: any) => {
           // Recorded rather than asserted here: the sweep catches errors thrown inside this call.
           expiredIds.push(sameWhere(args.where));
@@ -143,6 +145,7 @@ describe('sweepJob — overdue BAN', () => {
       prismaOverrides: {
         moderationCase: {
           findMany,
+          findUnique: async ({ where }: any) => ({ id: where.id, expiredAt: null, deletedAt: null }),
           findFirst: async () => (opts.superseded ? { id: 'newer' } : null),
           // The job's per-case write has `id` in its where; unban()'s BAN write filters by guild/target/type.
           updateMany: async (args: any) => {
@@ -229,6 +232,10 @@ describe('sweepJob — case closed by someone else before the sweep writes', () 
       prismaOverrides: {
         moderationCase: {
           findMany: async () => rows.map((r) => ({ ...r })),
+          findUnique: async ({ where }: any) => {
+            const row = rows.find((r) => r.id === where.id);
+            return row ? { ...row } : null;
+          },
           updateMany: async (args: any) => {
             const { where, data } = args as { where: any; data: any };
             const row = rows.find((r) => r.id === where.id);
