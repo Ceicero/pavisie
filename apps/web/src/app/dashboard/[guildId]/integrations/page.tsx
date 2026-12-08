@@ -148,6 +148,8 @@ export default function IntegrationsPage() {
         <CardContent>
           {providersQuery.error ? (
             <ErrorState error={providersQuery.error} onRetry={() => providersQuery.refetch()} />
+          ) : connectionsQuery.error ? (
+            <ErrorState error={connectionsQuery.error} onRetry={() => connectionsQuery.refetch()} />
           ) : providersQuery.isLoading || !providersQuery.data ? (
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {Array.from({ length: 6 }).map((_, i) => (
