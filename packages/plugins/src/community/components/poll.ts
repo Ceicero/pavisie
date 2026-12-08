@@ -4,19 +4,22 @@ import { errorEmbed, type ComponentHandler } from '../../sdk';
 import { refreshPollMessage } from '../actions';
 import { decidePollVote } from '../service';
 
+type Translate = (key: string, vars?: Record<string, string | number>) => string;
+
 async function applyVote(
   pollId: string,
   optionId: string,
   userId: string,
   ctxPrisma: PrismaClient,
+  t: Translate,
 ): Promise<{ ok: true } | { ok: false; message: string }> {
   const poll = await ctxPrisma.poll.findUnique({ where: { id: pollId } });
   if (!poll || poll.closed) {
-    return { ok: false, message: 'This poll is no longer accepting votes.' };
+    return { ok: false, message: t('poll.notAccepting') };
   }
   const option = await ctxPrisma.pollOption.findUnique({ where: { id: optionId } });
   if (!option || option.pollId !== pollId) {
-    return { ok: false, message: 'That option no longer exists.' };
+    return { ok: false, message: t('poll.optionGone') };
   }
 
   const existingVotes = await ctxPrisma.pollVote.findMany({ where: { pollId, userId } });
@@ -50,10 +53,10 @@ const voteButton: ComponentHandler = {
     const interaction = c.interaction as ButtonInteraction<'cached'>;
     const [pollId, optionId] = c.args;
     if (!pollId || !optionId) {
-      await interaction.reply({ embeds: [errorEmbed('Malformed vote button.')], ephemeral: true });
+      await interaction.reply({ embeds: [errorEmbed(c.t('poll.malformedButton'))], ephemeral: true });
       return;
     }
-    const result = await applyVote(pollId, optionId, interaction.user.id, c.ctx.prisma);
+    const result = await applyVote(pollId, optionId, interaction.user.id, c.ctx.prisma, c.t);
     if (!result.ok) {
       await interaction.reply({ embeds: [errorEmbed(result.message)], ephemeral: true });
       return;
@@ -72,10 +75,10 @@ const voteSelect: ComponentHandler = {
     const [pollId] = c.args;
     const optionId = interaction.values[0];
     if (!pollId || !optionId) {
-      await interaction.reply({ embeds: [errorEmbed('Malformed vote menu.')], ephemeral: true });
+      await interaction.reply({ embeds: [errorEmbed(c.t('poll.malformedMenu'))], ephemeral: true });
       return;
     }
-    const result = await applyVote(pollId, optionId, interaction.user.id, c.ctx.prisma);
+    const result = await applyVote(pollId, optionId, interaction.user.id, c.ctx.prisma, c.t);
     if (!result.ok) {
       await interaction.reply({ embeds: [errorEmbed(result.message)], ephemeral: true });
       return;

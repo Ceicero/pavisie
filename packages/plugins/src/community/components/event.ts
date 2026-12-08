@@ -18,17 +18,17 @@ const rsvpButton: ComponentHandler = {
     const [eventId, statusArg] = c.args;
     const status = statusArg ? RSVP_ARG_TO_STATUS[statusArg] : undefined;
     if (!eventId || !status) {
-      await interaction.reply({ embeds: [errorEmbed('Malformed RSVP button.')], ephemeral: true });
+      await interaction.reply({ embeds: [errorEmbed(c.t('event.malformedButton'))], ephemeral: true });
       return;
     }
 
     const event = await c.ctx.prisma.communityEvent.findUnique({ where: { id: eventId } });
     if (!event) {
-      await interaction.reply({ embeds: [errorEmbed('This event no longer exists.')], ephemeral: true });
+      await interaction.reply({ embeds: [errorEmbed(c.t('event.noLongerExists'))], ephemeral: true });
       return;
     }
     if (event.startsAt.getTime() <= Date.now()) {
-      await interaction.reply({ embeds: [errorEmbed('This event has already started.')], ephemeral: true });
+      await interaction.reply({ embeds: [errorEmbed(c.t('event.alreadyStarted'))], ephemeral: true });
       return;
     }
 
@@ -38,12 +38,11 @@ const rsvpButton: ComponentHandler = {
       update: { status },
     });
 
+    const statusLabel = c.t(
+      status === 'GOING' ? 'event.rsvpGoing' : status === 'MAYBE' ? 'event.rsvpMaybe' : 'event.rsvpDeclined',
+    );
     await interaction.reply({
-      embeds: [
-        successEmbed(
-          `RSVP recorded: **${status === 'GOING' ? 'Going' : status === 'MAYBE' ? 'Maybe' : "Can't go"}**.`,
-        ),
-      ],
+      embeds: [successEmbed(c.t('event.rsvpRecorded', { status: statusLabel }))],
       ephemeral: true,
     });
     await refreshEventMessage(c.ctx, event);

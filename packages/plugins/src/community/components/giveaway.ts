@@ -2,12 +2,13 @@ import type { ButtonInteraction } from 'discord.js';
 import { errorEmbed, successEmbed, type ComponentHandler } from '../../sdk';
 import { evaluateGiveawayEligibility } from '../actions';
 import { buildGiveawayComponents, buildGiveawayEmbed } from '../render';
+import type { GiveawayEligibilityReason } from '../service';
 
-const REASON_MESSAGE: Record<string, string> = {
-  ended: 'This giveaway has already ended.',
-  missing_role: 'You need a specific role to enter this giveaway.',
-  account_too_new: 'Your Discord account is too new to enter this giveaway.',
-  below_min_level: 'You need a higher level to enter this giveaway.',
+const REASON_MESSAGE: Record<GiveawayEligibilityReason, string> = {
+  ended: 'giveaway.reasonEnded',
+  missing_role: 'giveaway.reasonMissingRole',
+  account_too_new: 'giveaway.reasonAccountTooNew',
+  below_min_level: 'giveaway.reasonBelowMinLevel',
 };
 
 const enterButton: ComponentHandler = {
@@ -18,20 +19,23 @@ const enterButton: ComponentHandler = {
     const interaction = c.interaction as ButtonInteraction<'cached'>;
     const [giveawayId] = c.args;
     if (!giveawayId) {
-      await interaction.reply({ embeds: [errorEmbed('Malformed giveaway button.')], ephemeral: true });
+      await interaction.reply({ embeds: [errorEmbed(c.t('giveaway.malformedButton'))], ephemeral: true });
       return;
     }
 
     const giveaway = await c.ctx.prisma.giveaway.findUnique({ where: { id: giveawayId } });
     if (!giveaway) {
-      await interaction.reply({ embeds: [errorEmbed('This giveaway no longer exists.')], ephemeral: true });
+      await interaction.reply({ embeds: [errorEmbed(c.t('giveaway.noLongerExists'))], ephemeral: true });
       return;
     }
 
     const member = interaction.member;
     const eligibility = await evaluateGiveawayEligibility(c.ctx, giveaway, member);
     if (!eligibility.ok) {
-      await interaction.reply({ embeds: [errorEmbed(REASON_MESSAGE[eligibility.reason])], ephemeral: true });
+      await interaction.reply({
+        embeds: [errorEmbed(c.t(REASON_MESSAGE[eligibility.reason]))],
+        ephemeral: true,
+      });
       return;
     }
 
@@ -40,11 +44,11 @@ const enterButton: ComponentHandler = {
     });
     if (existing) {
       await c.ctx.prisma.giveawayEntry.delete({ where: { id: existing.id } });
-      await interaction.reply({ embeds: [successEmbed('You left this giveaway.')], ephemeral: true });
+      await interaction.reply({ embeds: [successEmbed(c.t('giveaway.left'))], ephemeral: true });
     } else {
       await c.ctx.prisma.giveawayEntry.create({ data: { giveawayId, userId: interaction.user.id } });
       await interaction.reply({
-        embeds: [successEmbed('You entered this giveaway. Good luck! 🍀')],
+        embeds: [successEmbed(c.t('giveaway.entered'))],
         ephemeral: true,
       });
     }
