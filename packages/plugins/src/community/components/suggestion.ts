@@ -11,13 +11,13 @@ const voteButton: ComponentHandler = {
     const interaction = c.interaction as ButtonInteraction<'cached'>;
     const [suggestionId, dir] = c.args;
     if (!suggestionId || (dir !== 'up' && dir !== 'down')) {
-      await interaction.reply({ embeds: [errorEmbed('Malformed vote button.')], ephemeral: true });
+      await interaction.reply({ embeds: [errorEmbed(c.t('suggestions.malformedButton'))], ephemeral: true });
       return;
     }
 
     const suggestion = await c.ctx.prisma.suggestion.findUnique({ where: { id: suggestionId } });
     if (!suggestion || suggestion.deletedAt) {
-      await interaction.reply({ embeds: [errorEmbed('This suggestion no longer exists.')], ephemeral: true });
+      await interaction.reply({ embeds: [errorEmbed(c.t('suggestions.noLongerExists'))], ephemeral: true });
       return;
     }
 

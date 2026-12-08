@@ -27,7 +27,11 @@
     "voteCountOne": "{count} vote",
     "voteCountOther": "{count} votes",
     "votersMore": "+{count} more",
-    "selectPlaceholder": "Choose an option to vote"
+    "selectPlaceholder": "Choose an option to vote",
+    "malformedButton": "Malformed vote button.",
+    "malformedMenu": "Malformed vote menu.",
+    "notAccepting": "This poll is no longer accepting votes.",
+    "optionGone": "That option no longer exists."
   },
   "giveaway": {
     "emptyPrize": "The prize can't be empty.",
@@ -61,7 +65,15 @@
     "embedDescription": "Click **Enter** below to join. Hosted by {host}.",
     "embedDescriptionEnded": "This giveaway has ended.",
     "cancelledNote": "This giveaway was cancelled.",
-    "buttonEnter": "🎉 Enter"
+    "buttonEnter": "🎉 Enter",
+    "malformedButton": "Malformed giveaway button.",
+    "noLongerExists": "This giveaway no longer exists.",
+    "reasonEnded": "This giveaway has already ended.",
+    "reasonMissingRole": "You need a specific role to enter this giveaway.",
+    "reasonAccountTooNew": "Your Discord account is too new to enter this giveaway.",
+    "reasonBelowMinLevel": "You need a higher level to enter this giveaway.",
+    "left": "You left this giveaway.",
+    "entered": "You entered this giveaway. Good luck! 🍀"
   },
   "suggest": {
     "notConfigured": "The suggestion box hasn't been set up yet. Ask a staff member to run `/suggestions setup`.",
@@ -90,7 +102,9 @@
     "statusApproved": "✅ Approved",
     "statusDenied": "❌ Denied",
     "statusImplemented": "🚀 Implemented",
-    "statusConsidering": "🤔 Considering"
+    "statusConsidering": "🤔 Considering",
+    "malformedButton": "Malformed vote button.",
+    "noLongerExists": "This suggestion no longer exists."
   },
   "announce": {
     "badChannel": "I can't post in that channel. I'm missing permission to view the channel or send messages there, or that channel was deleted.",
@@ -140,7 +154,14 @@
     "embedNoDescription": "_No description._",
     "buttonGoing": "✅ Going",
     "buttonMaybe": "❔ Maybe",
-    "buttonDeclined": "❌ Can't go"
+    "buttonDeclined": "❌ Can't go",
+    "malformedButton": "Malformed RSVP button.",
+    "noLongerExists": "This event no longer exists.",
+    "alreadyStarted": "This event has already started.",
+    "rsvpRecorded": "RSVP recorded: **{status}**.",
+    "rsvpGoing": "Going",
+    "rsvpMaybe": "Maybe",
+    "rsvpDeclined": "Can't go"
   },
   "tag": {
     "disabled": "Tags are turned off on this server.",
