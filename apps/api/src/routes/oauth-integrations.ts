@@ -122,13 +122,13 @@ export default async function oauthIntegrationsRoutes(app: ZodFastifyInstance): 
       if (!session) throw new UnauthenticatedError();
 
       const stateKey = redisKey('oauthstate', 'integration', state);
-      const raw = await app.redis.get(stateKey);
+      // One atomic GETDEL: two overlapping callbacks with the same state cannot both read it.
+      const raw = await app.redis.getdel(stateKey);
       if (!raw) {
         throw new ValidationError(
           'This integration link has expired or was already used. Please reconnect from the dashboard.',
         );
       }
-      await app.redis.del(stateKey);
       const payload = JSON.parse(raw) as OAuthStatePayload;
       if (payload.provider !== provider) {
         throw new ValidationError('Provider mismatch on integration callback.');

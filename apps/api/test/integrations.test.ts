@@ -117,8 +117,11 @@ function webhookEndpointOverrides() {
             r.deletedAt === null,
         ),
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      findFirst: async (args: any) =>
-        [...rows.values()].find((r) => r.id === args.where.id && r.guildId === args.where.guildId) ?? null,
+      findFirst: async (args: any) => {
+        // Honor every simple-equality key the routes pass (id, guildId, direction, deletedAt), like Prisma.
+        const where = (args?.where ?? {}) as Record<string, unknown>;
+        return [...rows.values()].find((r) => Object.entries(where).every(([k, v]) => r[k] === v)) ?? null;
+      },
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       update: async (args: any) => {
         const existing = rows.get(args.where.id)!;
@@ -933,6 +936,36 @@ describe('integration routes write atomically in one transaction', () => {
       'webhookEndpoint.update:true',
       'auditLog.create:true',
     ]);
+    await app.close();
+  });
+});
+
+describe('inbound webhook delete is scoped to inbound endpoints', () => {
+  it('an inbound delete of an outbound endpoint returns 404 and writes nothing', async () => {
+    const { app, cookieHeader, csrfToken, prismaCalls } = await setupAuthedApp(webhookEndpointOverrides());
+    const headers = { cookie: cookieHeader, 'x-csrf-token': csrfToken };
+    const create = await app.inject({
+      method: 'POST',
+      url: `/guilds/${GUILD_ID}/integrations/outbound`,
+      headers,
+      payload: { name: 'my hook', url: 'https://example.com/hook', events: ['ticket.opened'] },
+    });
+    expect(create.statusCode).toBe(201);
+    const { id } = create.json() as { id: string };
+    prismaCalls.length = 0;
+
+    const res = await app.inject({
+      method: 'DELETE',
+      url: `/guilds/${GUILD_ID}/integrations/webhooks/${id}`,
+      headers,
+    });
+
+    expect(res.statusCode).toBe(404);
+    expect(prismaCalls.some((c) => c.method === 'update' || c.method === 'delete')).toBe(false);
+    expect(prismaCalls.some((c) => c.model === 'auditLog')).toBe(false);
+
+    const list = await app.inject({ method: 'GET', url: `/guilds/${GUILD_ID}/integrations/outbound`, headers });
+    expect((list.json() as Array<{ id: string }>).map((r) => r.id)).toContain(id);
     await app.close();
   });
 });

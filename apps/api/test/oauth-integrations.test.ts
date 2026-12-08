@@ -512,3 +512,79 @@ describe('GET /integrations/twitch/callback — generic connect writes atomicall
     await app.close();
   });
 });
+
+// ---------------------------------------------------------------------------
+// The one-time integration state is consumed with a single GETDEL, so a replayed or overlapping callback
+// cannot reuse it. ioredis-mock implements GETDEL (compat.md), so no local Redis stub is needed.
+// ---------------------------------------------------------------------------
+describe('GET /integrations/twitch/callback — integration state is single-use', () => {
+  const ORIGINAL_TWITCH_CLIENT_ID = env.TWITCH_CLIENT_ID;
+  const ORIGINAL_TWITCH_CLIENT_SECRET = env.TWITCH_CLIENT_SECRET;
+  const WRITES = [
+    'integrationConnection.create',
+    'integrationConnection.update',
+    'oAuthToken.deleteMany',
+    'oAuthToken.create',
+    'auditLog.create',
+  ];
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const writesOf = (calls: any[]) => calls.filter((c) => WRITES.includes(`${c.model}.${c.method}`));
+  const STATE_KEY = redisKey('oauthstate', 'integration', STATE);
+
+  afterEach(() => {
+    env.TWITCH_CLIENT_ID = ORIGINAL_TWITCH_CLIENT_ID;
+    env.TWITCH_CLIENT_SECRET = ORIGINAL_TWITCH_CLIENT_SECRET;
+    vi.unstubAllGlobals();
+  });
+
+  async function setup() {
+    const { overrides } = integrationConnectionOverrides();
+    const ctx = await buildTestApp(overrides);
+    env.TWITCH_CLIENT_ID = 'test-twitch-client-id';
+    env.TWITCH_CLIENT_SECRET = 'test-twitch-client-secret';
+    stubTwitchFetch();
+    await seedPendingState(ctx.redis);
+    const { cookieHeader } = await loginAs(ctx.app, ctx.redis, { userId: INITIATOR_ID });
+    ctx.prismaCalls.length = 0;
+    return { ...ctx, cookieHeader };
+  }
+
+  async function callback(app: Awaited<ReturnType<typeof buildTestApp>>['app'], cookieHeader: string) {
+    return app.inject({
+      method: 'GET',
+      url: `/integrations/twitch/callback?code=abc&state=${STATE}`,
+      headers: { cookie: cookieHeader },
+    });
+  }
+
+  it('a replayed callback is rejected as expired or already used and writes nothing', async () => {
+    const { app, redis, cookieHeader, prismaCalls } = await setup();
+
+    const first = await callback(app, cookieHeader);
+    expect(first.statusCode).toBe(302);
+    expect(writesOf(prismaCalls)).not.toHaveLength(0);
+    prismaCalls.length = 0;
+
+    const replay = await callback(app, cookieHeader);
+
+    expect(replay.statusCode).toBe(400);
+    expect(replay.body).toContain('expired or was already used');
+    expect(writesOf(prismaCalls)).toHaveLength(0);
+    expect(await redis.get(STATE_KEY)).toBeNull();
+    await app.close();
+  });
+
+  it('two overlapping callbacks on the same state: exactly one succeeds and there is one set of writes', async () => {
+    const { app, redis, cookieHeader, prismaCalls } = await setup();
+
+    const results = await Promise.all([callback(app, cookieHeader), callback(app, cookieHeader)]);
+
+    expect(results.map((r) => r.statusCode).sort()).toEqual([302, 400]);
+    const rejected = results.find((r) => r.statusCode === 400)!;
+    expect(rejected.body).toContain('expired or was already used');
+    const writes = writesOf(prismaCalls).map((c) => `${c.model}.${c.method}`);
+    expect(writes).toEqual(['integrationConnection.create', 'oAuthToken.create', 'auditLog.create']);
+    expect(await redis.get(STATE_KEY)).toBeNull();
+    await app.close();
+  });
+});
