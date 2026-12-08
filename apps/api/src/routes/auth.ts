@@ -134,13 +134,13 @@ export default async function authRoutes(app: ZodFastifyInstance): Promise<void>
     clearOAuthStateCookie(reply);
 
     const stateKey = redisKey('oauthstate', state);
-    const stateOk = await app.redis.get(stateKey);
+    // One atomic GETDEL: two overlapping callbacks with the same state cannot both read it.
+    const stateOk = await app.redis.getdel(stateKey);
     if (!stateOk) {
       throw new ValidationError(
         'This login link has expired or was already used. Please try logging in again.',
       );
     }
-    await app.redis.del(stateKey);
 
     const token = await exchangeCode(code);
     const discordUser = await fetchDiscordUser(token.access_token);

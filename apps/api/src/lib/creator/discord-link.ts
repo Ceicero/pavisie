@@ -180,7 +180,8 @@ export async function completeDiscordCreatorConnect(
   if (!creator || !creatorSid) throw new UnauthenticatedError();
 
   const stateKey = creatorDiscordStateKey(state);
-  const raw = await app.redis.get(stateKey);
+  // One atomic GETDEL: two overlapping callbacks with the same state cannot both read it.
+  const raw = await app.redis.getdel(stateKey);
   if (!raw) {
     throw new ValidationError(
       'This connect link has expired or was already used. Please start again from the creator dashboard.',
@@ -192,7 +193,6 @@ export async function completeDiscordCreatorConnect(
       'This connect link was started from a different account. Start it again while signed in as the account that will connect.',
     );
   }
-  await app.redis.del(stateKey);
 
   const token = await exchangeCode(code);
   let discordUserId: string;
