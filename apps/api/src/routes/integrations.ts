@@ -451,7 +451,7 @@ export default async function integrationsRoutes(app: ZodFastifyInstance): Promi
       const session = request.session!;
       const { endpointId } = request.params as { endpointId: string };
       const existing = await app.prisma.webhookEndpoint.findFirst({
-        where: { id: endpointId, guildId, deletedAt: null },
+        where: { id: endpointId, guildId, direction: 'INBOUND', deletedAt: null },
       });
       if (!existing) throw new NotFoundError('Webhook endpoint not found.');
 
