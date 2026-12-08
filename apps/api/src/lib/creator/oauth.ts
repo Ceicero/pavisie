@@ -170,11 +170,11 @@ export async function completeTwitchCreatorLogin(
   clearLoginStateCookie(reply);
 
   const stateKey = creatorLoginStateKey(state);
-  const stateOk = await app.redis.get(stateKey);
+  // One atomic GETDEL: two overlapping callbacks with the same state cannot both read it.
+  const stateOk = await app.redis.getdel(stateKey);
   if (!stateOk) {
     throw new ValidationError('This login link has expired or was already used. Please try signing in again.');
   }
-  await app.redis.del(stateKey);
 
   const token = await exchangeProviderCode('twitch', code, twitchRedirectUri());
   let user;
@@ -226,7 +226,8 @@ export async function completeTwitchCreatorConnect(
   if (!creator) throw new UnauthenticatedError();
 
   const stateKey = creatorConnectStateKey(input.state);
-  const raw = await app.redis.get(stateKey);
+  // One atomic GETDEL: two overlapping callbacks with the same state cannot both read it.
+  const raw = await app.redis.getdel(stateKey);
   if (!raw) {
     throw new ValidationError(
       'This connect link has expired or was already used. Please try again from the creator dashboard.',
@@ -238,7 +239,6 @@ export async function completeTwitchCreatorConnect(
       'This connect link was started from a different account. Start it again while signed in as the account that will connect.',
     );
   }
-  await app.redis.del(stateKey);
 
   const purpose: CreatorConnectPurpose = payload.purpose ?? 'chat';
   const token = await exchangeProviderCode('twitch', input.code, twitchRedirectUri());

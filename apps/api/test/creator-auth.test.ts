@@ -501,3 +501,102 @@ describe('CSRF for creator routes', () => {
     await app.close();
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------
+// Overlapping callbacks on the same one-time state: exactly one completes, the other is rejected as expired or
+// already used, only one set of effects happens, and the state key is gone afterwards.
+// ---------------------------------------------------------------------------------------------------------
+describe('creator callbacks — state is single-use under overlapping requests', () => {
+  const REJECTED = /expired or was already used/i;
+
+  it('creator sign-in: one session, one token exchange', async () => {
+    const { app, redis } = await buildTestApp(creatorFixture().overrides);
+    const { state, cookie } = await startLogin(app);
+    const calls = stubTwitch();
+    const hit = () =>
+      app.inject({ method: 'GET', url: `/integrations/twitch/callback?code=abc&state=${state}`, headers: { cookie } });
+
+    const results = await Promise.all([hit(), hit()]);
+
+    expect(results.map((r) => r.statusCode).sort()).toEqual([302, 400]);
+    expect(results.find((r) => r.statusCode === 400)!.json().error.message).toMatch(REJECTED);
+    expect(calls.filter((c) => c.url.startsWith('https://id.twitch.tv/oauth2/token'))).toHaveLength(1);
+    expect(await redis.keys(redisKey('creator-session', '*'))).toHaveLength(1);
+    expect(await redis.get(redisKey('creator-login-state', state))).toBeNull();
+    await app.close();
+  });
+
+  it('creator connect: one channel write, one token exchange', async () => {
+    const fixture = creatorFixture();
+    const { app, redis, prismaCalls } = await buildTestApp(fixture.overrides);
+    const creator = await loginAsCreator(app, redis, { platformUserId: CREATOR_ID });
+    const start = await app.inject({
+      method: 'POST',
+      url: '/creator/twitch/channel/connect',
+      headers: { cookie: creator.cookieHeader, 'x-csrf-token': creator.session.csrfToken },
+    });
+    const state = new URL(start.json().url).searchParams.get('state')!;
+    const calls = stubTwitch();
+    prismaCalls.length = 0;
+    const hit = () =>
+      app.inject({
+        method: 'GET',
+        url: `/integrations/twitch/callback?code=abc&state=${state}`,
+        headers: { cookie: creator.cookieHeader },
+      });
+
+    const results = await Promise.all([hit(), hit()]);
+
+    expect(results.map((r) => r.statusCode).sort()).toEqual([302, 400]);
+    expect(results.find((r) => r.statusCode === 400)!.json().error.message).toMatch(REJECTED);
+    expect(calls.filter((c) => c.url.startsWith('https://id.twitch.tv/oauth2/token'))).toHaveLength(1);
+    expect(prismaCalls.filter((c) => c.model === 'twitchChatChannel' && c.method === 'upsert')).toHaveLength(1);
+    expect(fixture.channels.size).toBe(1);
+    expect(await redis.get(redisKey('creator-connect-state', state))).toBeNull();
+    await app.close();
+  });
+
+  it('creator Discord link: one token exchange, one candidate list', async () => {
+    const { app, redis } = await buildTestApp(creatorFixture().overrides);
+    const creator = await loginAsCreator(app, redis, { platformUserId: CREATOR_ID });
+    const start = await app.inject({
+      method: 'GET',
+      url: '/creator/twitch/discord/connect',
+      headers: { cookie: creator.cookieHeader },
+    });
+    const state = new URL(start.headers.location as string).searchParams.get('state')!;
+    const stateCookie = setCookiePair(start, 'creator_discord_state')!;
+    const tokenCalls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url === 'https://discord.com/api/v10/oauth2/token') {
+          tokenCalls.push(url);
+          return jsonResponse({ access_token: 'link-access-token', token_type: 'Bearer', expires_in: 604800 });
+        }
+        if (url === 'https://discord.com/api/v10/users/@me') {
+          return jsonResponse({ id: '930000000000000002', username: 'streamer', global_name: null, avatar: null });
+        }
+        if (url === 'https://discord.com/api/v10/users/@me/guilds') return jsonResponse([]);
+        if (url === 'https://discord.com/api/v10/oauth2/token/revoke') return new Response('{}', { status: 200 });
+        throw new Error(`Unexpected fetch in test: ${url}`);
+      }),
+    );
+    const hit = () =>
+      app.inject({
+        method: 'GET',
+        url: `/auth/discord/callback?code=the-code&state=${state}`,
+        headers: { cookie: `${creator.cookieHeader}; ${stateCookie}` },
+      });
+
+    const results = await Promise.all([hit(), hit()]);
+
+    expect(results.map((r) => r.statusCode).sort()).toEqual([302, 400]);
+    expect(results.find((r) => r.statusCode === 400)!.body).toMatch(REJECTED);
+    expect(tokenCalls).toHaveLength(1);
+    expect(await redis.keys(redisKey('creator-discord-candidates', '*'))).toHaveLength(1);
+    expect(await redis.get(redisKey('creator-discord-state', state))).toBeNull();
+    await app.close();
+  });
+});

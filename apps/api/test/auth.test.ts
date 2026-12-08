@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import RedisMock from 'ioredis-mock';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { redisKey } from '@pavisie/core';
 import { buildTestApp, loginAs } from './helpers/build-test-app';
 
 describe('auth guard', () => {
@@ -141,6 +143,66 @@ describe('GET /auth/discord/callback — login CSRF protection', () => {
 
     expect(res.statusCode).toBe(400);
 
+    await app.close();
+  });
+});
+
+describe('GET /auth/discord/callback — login state is single-use', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('two overlapping callbacks on the same state: exactly one signs in, one is rejected, one session is created', async () => {
+    await new RedisMock().flushall(); // ioredis-mock shares one store process-wide; start clean
+    const { app, redis } = await buildTestApp();
+    const tokenCalls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const json = (body: unknown) =>
+          new Response(JSON.stringify(body), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        if (url === 'https://discord.com/api/v10/oauth2/token') {
+          tokenCalls.push(url);
+          return json({
+            access_token: 'login-access-token',
+            refresh_token: 'login-refresh-token',
+            expires_in: 604800,
+            token_type: 'Bearer',
+            scope: 'identify guilds',
+          });
+        }
+        if (url === 'https://discord.com/api/v10/users/@me') {
+          return json({
+            id: '930000000000000001',
+            username: 'someone',
+            global_name: 'Someone',
+            avatar: null,
+          });
+        }
+        throw new Error(`Unexpected fetch in test: ${url}`);
+      }),
+    );
+    const state = 'overlapping-login-state';
+    await redis.set(redisKey('oauthstate', state), '1', 'EX', 600);
+    const cookie = `oauth_state=${app.signCookie(state)}`;
+    const hit = () =>
+      app.inject({
+        method: 'GET',
+        url: `/auth/discord/callback?code=abc&state=${state}`,
+        headers: { cookie },
+      });
+
+    const results = await Promise.all([hit(), hit()]);
+
+    expect(results.map((r) => r.statusCode).sort()).toEqual([302, 400]);
+    expect(results.find((r) => r.statusCode === 400)!.body).toContain('expired or was already used');
+    expect(tokenCalls).toHaveLength(1);
+    expect(await redis.keys(redisKey('session', '*'))).toHaveLength(1);
+    expect(await redis.get(redisKey('oauthstate', state))).toBeNull();
     await app.close();
   });
 });
