@@ -258,6 +258,59 @@ describe('roles: groups', () => {
     await app.close();
   });
 
+  it('group create and update write then audit on the transaction client', async () => {
+    const { overrides } = roleGroupOverrides();
+    const { app, mutHeaders, prismaCalls } = await authedContext(overrides);
+    const flow = () =>
+      prismaCalls
+        .filter((c) =>
+          ['roleGroup.create', 'roleGroup.update', 'auditLog.create'].includes(`${c.model}.${c.method}`),
+        )
+        .map((c) => `${c.model}.${c.method}:${c.inTransaction === true}`);
+    const create = await app.inject({
+      method: 'POST',
+      url: `/guilds/${GUILD_ID}/roles/groups`,
+      headers: mutHeaders,
+      payload: { name: 'Region', roleIds: ['1'], exclusive: false },
+    });
+    expect(create.statusCode).toBe(201);
+    expect(flow()).toEqual(['roleGroup.create:true', 'auditLog.create:true']);
+    prismaCalls.length = 0;
+    const { id } = create.json() as { id: string };
+    const update = await app.inject({
+      method: 'PUT',
+      url: `/guilds/${GUILD_ID}/roles/groups/${id}`,
+      headers: mutHeaders,
+      payload: { exclusive: true },
+    });
+    expect(update.statusCode).toBe(200);
+    expect(flow()).toEqual(['roleGroup.update:true', 'auditLog.create:true']);
+    await app.close();
+  });
+
+  it('group create answers 500 when the audit write fails, after the create ran on the transaction client', async () => {
+    const { overrides } = roleGroupOverrides();
+    const { app, mutHeaders, prismaCalls } = await authedContext({
+      ...overrides,
+      auditLog: {
+        create: async () => {
+          throw new Error('audit write failed');
+        },
+      },
+    });
+    const res = await app.inject({
+      method: 'POST',
+      url: `/guilds/${GUILD_ID}/roles/groups`,
+      headers: mutHeaders,
+      payload: { name: 'Region', roleIds: ['1'], exclusive: false },
+    });
+    expect(res.statusCode).toBeGreaterThanOrEqual(500);
+    expect(prismaCalls.find((c) => c.model === 'roleGroup' && c.method === 'create')?.inTransaction).toBe(
+      true,
+    );
+    await app.close();
+  });
+
   it('404s updating a group that does not exist', async () => {
     const { overrides } = roleGroupOverrides();
     const { app, mutHeaders } = await authedContext(overrides);

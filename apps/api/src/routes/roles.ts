@@ -126,22 +126,24 @@ export default async function rolesRoutes(app: ZodFastifyInstance): Promise<void
         });
       }
 
-      const row = await app.prisma.rolePanel.create({
-        data: {
+      const row = await app.prisma.$transaction(async (tx) => {
+        const created = await tx.rolePanel.create({
+          data: {
+            guildId,
+            ...panelFields,
+            options: { create: options.map((opt, index) => ({ ...opt, position: opt.position ?? index })) },
+          },
+          include: { options: { orderBy: { position: 'asc' } } },
+        });
+        await writeDashboardAudit(tx, {
           guildId,
-          ...panelFields,
-          options: { create: options.map((opt, index) => ({ ...opt, position: opt.position ?? index })) },
-        },
-        include: { options: { orderBy: { position: 'asc' } } },
-      });
-
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: AuditAction.RolesPanelCreate,
-        targetType: 'role_panel',
-        targetId: row.id,
-        after: { title: row.title },
+          actorId: session.userId,
+          action: AuditAction.RolesPanelCreate,
+          targetType: 'role_panel',
+          targetId: created.id,
+          after: { title: created.title },
+        });
+        return created;
       });
       reply.status(201);
       return toRolePanelDto(row);
@@ -172,30 +174,32 @@ export default async function rolesRoutes(app: ZodFastifyInstance): Promise<void
         });
       }
 
-      const updated = await app.prisma.rolePanel.update({
-        where: { id: panelId },
-        data: {
-          ...panelFields,
-          ...(options
-            ? {
-                // Delete + create in one nested write so Prisma runs them atomically: if the update fails (e.g. a
-                // bad groupId), the panel keeps its existing options instead of being left with none.
-                options: {
-                  deleteMany: {},
-                  create: options.map((opt, index) => ({ ...opt, position: opt.position ?? index })),
-                },
-              }
-            : {}),
-        },
-        include: { options: { orderBy: { position: 'asc' } } },
-      });
-
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: AuditAction.RolesPanelUpdate,
-        targetType: 'role_panel',
-        targetId: panelId,
+      const updated = await app.prisma.$transaction(async (tx) => {
+        const row = await tx.rolePanel.update({
+          where: { id: panelId },
+          data: {
+            ...panelFields,
+            ...(options
+              ? {
+                  // Delete + create in one nested write so Prisma runs them atomically: if the update fails (e.g. a
+                  // bad groupId), the panel keeps its existing options instead of being left with none.
+                  options: {
+                    deleteMany: {},
+                    create: options.map((opt, index) => ({ ...opt, position: opt.position ?? index })),
+                  },
+                }
+              : {}),
+          },
+          include: { options: { orderBy: { position: 'asc' } } },
+        });
+        await writeDashboardAudit(tx, {
+          guildId,
+          actorId: session.userId,
+          action: AuditAction.RolesPanelUpdate,
+          targetType: 'role_panel',
+          targetId: panelId,
+        });
+        return row;
       });
       return toRolePanelDto(updated);
     },
@@ -213,13 +217,15 @@ export default async function rolesRoutes(app: ZodFastifyInstance): Promise<void
       });
       if (!existing) throw new NotFoundError('Role panel not found.');
 
-      await app.prisma.rolePanel.update({ where: { id: panelId }, data: { deletedAt: new Date() } });
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: AuditAction.RolesPanelDelete,
-        targetType: 'role_panel',
-        targetId: panelId,
+      await app.prisma.$transaction(async (tx) => {
+        await tx.rolePanel.update({ where: { id: panelId }, data: { deletedAt: new Date() } });
+        await writeDashboardAudit(tx, {
+          guildId,
+          actorId: session.userId,
+          action: AuditAction.RolesPanelDelete,
+          targetType: 'role_panel',
+          targetId: panelId,
+        });
       });
       reply.status(204);
       return null;
@@ -279,14 +285,17 @@ export default async function rolesRoutes(app: ZodFastifyInstance): Promise<void
     async (request, reply): Promise<RoleGroupDto> => {
       const guildId = request.guildId!;
       const session = request.session!;
-      const row = await app.prisma.roleGroup.create({ data: { guildId, ...request.body } });
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: 'roles.group.create',
-        targetType: 'role_group',
-        targetId: row.id,
-        after: { name: row.name },
+      const row = await app.prisma.$transaction(async (tx) => {
+        const created = await tx.roleGroup.create({ data: { guildId, ...request.body } });
+        await writeDashboardAudit(tx, {
+          guildId,
+          actorId: session.userId,
+          action: 'roles.group.create',
+          targetType: 'role_group',
+          targetId: created.id,
+          after: { name: created.name },
+        });
+        return created;
       });
       reply.status(201);
       return toRoleGroupDto(row);
@@ -303,13 +312,16 @@ export default async function rolesRoutes(app: ZodFastifyInstance): Promise<void
       const existing = await app.prisma.roleGroup.findFirst({ where: { id: groupId, guildId } });
       if (!existing) throw new NotFoundError('Role group not found.');
 
-      const updated = await app.prisma.roleGroup.update({ where: { id: groupId }, data: request.body });
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: 'roles.group.update',
-        targetType: 'role_group',
-        targetId: groupId,
+      const updated = await app.prisma.$transaction(async (tx) => {
+        const row = await tx.roleGroup.update({ where: { id: groupId }, data: request.body });
+        await writeDashboardAudit(tx, {
+          guildId,
+          actorId: session.userId,
+          action: 'roles.group.update',
+          targetType: 'role_group',
+          targetId: groupId,
+        });
+        return row;
       });
       return toRoleGroupDto(updated);
     },
