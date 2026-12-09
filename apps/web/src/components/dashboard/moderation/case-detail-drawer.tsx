@@ -44,6 +44,15 @@ const TYPE_LABEL: Record<string, string> = {
   NOTE: 'Note',
 };
 
+/** Suffix after the Expires timestamp. Only when the case is closed (`expiredAt`). "not confirmed" when `notApplied === true`; otherwise the existing "(already applied)". */
+export function caseExpirySuffix(
+  expiredAt: string | null | undefined,
+  notApplied: boolean | undefined,
+): string {
+  if (!expiredAt) return '';
+  return notApplied === true ? ' (not confirmed)' : ' (already applied)';
+}
+
 /** Detail drawer for one moderation case: full metadata, evidence links, an editable reason, and the target's recent warnings/notes. */
 export function CaseDetailDrawer({ guildId, caseRow, onOpenChange }: CaseDetailDrawerProps) {
   const [reasonDraft, setReasonDraft] = React.useState('');
@@ -120,7 +129,7 @@ export function CaseDetailDrawer({ guildId, caseRow, onOpenChange }: CaseDetailD
                     <p className="text-xs text-muted-foreground">Expires</p>
                     <p>
                       {formatDateTime(caseRow.expiresAt)}
-                      {caseRow.expiredAt ? ' (already applied)' : ''}
+                      {caseExpirySuffix(caseRow.expiredAt, caseRow.notApplied)}
                     </p>
                   </div>
                 ) : null}
