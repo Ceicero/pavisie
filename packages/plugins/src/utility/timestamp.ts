@@ -10,6 +10,15 @@ export class TimestampParseError extends Error {
 
 const DEFAULT_ZONE = 'UTC';
 
+/**
+ * Samples quoted by the `/utility timestamp` text option. The option description is built from these,
+ * and each one has to parse.
+ */
+export const TIMESTAMP_INPUT_EXAMPLES = ['2027-03-05 15:00', 'March 5 2027 3pm'] as const;
+
+/** Quoted by the parse-error message. The rendered sentence must stay stable. */
+const TIMESTAMP_PARSE_ERROR_EXAMPLES = ['2027-03-05 15:00', 'March 5 2027 3:00 PM', '15:00'] as const;
+
 /** Every IANA timezone name the current Node runtime knows about (used for validation and autocomplete). */
 export function listIanaTimezones(): string[] {
   return Intl.supportedValuesOf('timeZone');
@@ -25,7 +34,8 @@ export function isValidIanaTimezone(zone: string): boolean {
 
 // Explicit formats tried (in order) against luxon's strict `fromFormat`, each combined with the target zone.
 // Ordered from most to least specific so an unambiguous match wins before a looser one is attempted.
-const DATE_TIME_FORMATS = [
+// Legacy lists are the formats that already parsed, tried on the untouched trimmed text so those winners stay.
+const LEGACY_DATE_TIME_FORMATS = [
   'yyyy-MM-dd HH:mm:ss',
   'yyyy-MM-dd HH:mm',
   "yyyy-MM-dd'T'HH:mm:ss",
@@ -42,7 +52,27 @@ const DATE_TIME_FORMATS = [
   'd MMMM yyyy HH:mm',
 ];
 
-const DATE_ONLY_FORMATS = [
+// Hour-only and glued-meridiem forms, plus the bare `MMM d yyyy` shapes the legacy list did not have.
+// Appended after the legacy formats so a string that matches an older format still hits that format first.
+const ADDED_DATE_TIME_FORMATS = [
+  'MMMM d, yyyy h:mma',
+  'MMMM d, yyyy h a',
+  'MMMM d, yyyy ha',
+  'MMMM d yyyy h:mma',
+  'MMMM d yyyy h a',
+  'MMMM d yyyy ha',
+  'MMM d, yyyy h:mma',
+  'MMM d, yyyy h a',
+  'MMM d, yyyy ha',
+  'MMM d yyyy h:mm a',
+  'MMM d yyyy h:mma',
+  'MMM d yyyy h a',
+  'MMM d yyyy ha',
+];
+
+const DATE_TIME_FORMATS = [...LEGACY_DATE_TIME_FORMATS, ...ADDED_DATE_TIME_FORMATS];
+
+const LEGACY_DATE_ONLY_FORMATS = [
   'yyyy-MM-dd',
   'yyyy/MM/dd',
   'MM/dd/yyyy',
@@ -53,14 +83,47 @@ const DATE_ONLY_FORMATS = [
   'd MMMM yyyy',
 ];
 
+const DATE_ONLY_FORMATS = [...LEGACY_DATE_ONLY_FORMATS, 'MMM d yyyy'];
+
 const TIME_ONLY_FORMATS = ['HH:mm:ss', 'HH:mm', 'h:mm a', 'h a', 'ha'];
 
-function tryFormats(text: string, formats: string[], zone: string): DateTime | null {
+function tryFormats(text: string, formats: readonly string[], zone: string): DateTime | null {
   for (const format of formats) {
     const parsed = DateTime.fromFormat(text, format, { zone });
     if (parsed.isValid) return parsed;
   }
   return null;
+}
+
+function parseExplicitFormats(
+  text: string,
+  zone: string,
+  dateTimeFormats: readonly string[],
+  dateOnlyFormats: readonly string[],
+): DateTime | null {
+  return tryFormats(text, dateTimeFormats, zone) ?? tryFormats(text, dateOnlyFormats, zone);
+}
+
+/**
+ * Candidates for explicit date+time and date-only format attempts only. ISO, RFC 2822, time-only, and
+ * `Date.parse` keep the trimmed text. Collapses whitespace runs, uppercases am/pm for luxon's `a` token,
+ * and adds a second candidate with the comma after the day removed when one is present.
+ */
+function explicitFormatCandidates(text: string): string[] {
+  const collapsed = text.replace(/\s+/g, ' ').replace(/([ap])m\b/gi, (meridiem) => meridiem.toUpperCase());
+  const candidates = [collapsed];
+  const monthFirst = collapsed.replace(/^([A-Za-z]+)\s+(\d{1,2}),\s*/, '$1 $2 ');
+  const dayFirst = collapsed.replace(/^(\d{1,2}),\s*/, '$1 ');
+  const withoutDayComma = (monthFirst !== collapsed ? monthFirst : dayFirst).replace(/\s+/g, ' ').trim();
+  if (withoutDayComma !== collapsed) candidates.push(withoutDayComma);
+  return candidates;
+}
+
+function timestampParseError(rawInput: string): TimestampParseError {
+  const [iso, month, time] = TIMESTAMP_PARSE_ERROR_EXAMPLES;
+  return new TimestampParseError(
+    `Could not parse "${rawInput}" as a date/time. Try something like "${iso}", "${month}", or "${time}".`,
+  );
 }
 
 /**
@@ -69,6 +132,10 @@ function tryFormats(text: string, formats: string[], zone: string): DateTime | n
  * midnight; time-only implies today's date in `zone`), and finally the platform's native `Date.parse` as a
  * last resort (its interpretation of a bare timezone offset, if any, always wins over `zone`). Throws
  * `TimestampParseError` with a user-facing message listing example formats if nothing matches.
+ *
+ * Text that none of those steps accept is retried against the expanded month-name formats using
+ * `explicitFormatCandidates`. The retry does not run when an earlier step already matched, so inputs that
+ * already parsed — including ones `Date.parse` accepts — keep the same instant.
  */
 export function parseTimestampInput(rawInput: string, zone = DEFAULT_ZONE): DateTime {
   const text = rawInput.trim();
@@ -87,11 +154,8 @@ export function parseTimestampInput(rawInput: string, zone = DEFAULT_ZONE): Date
   const rfc2822 = DateTime.fromRFC2822(text, { zone });
   if (rfc2822.isValid) return rfc2822;
 
-  const dateTime = tryFormats(text, DATE_TIME_FORMATS, zone);
-  if (dateTime) return dateTime;
-
-  const dateOnly = tryFormats(text, DATE_ONLY_FORMATS, zone);
-  if (dateOnly) return dateOnly;
+  const historical = parseExplicitFormats(text, zone, LEGACY_DATE_TIME_FORMATS, LEGACY_DATE_ONLY_FORMATS);
+  if (historical) return historical;
 
   const timeOnly = tryFormats(text, TIME_ONLY_FORMATS, zone);
   if (timeOnly) {
@@ -104,7 +168,10 @@ export function parseTimestampInput(rawInput: string, zone = DEFAULT_ZONE): Date
     return DateTime.fromMillis(nativeMs, { zone });
   }
 
-  throw new TimestampParseError(
-    `Could not parse "${rawInput}" as a date/time. Try something like "2027-03-05 15:00", "March 5 2027 3:00 PM", or "15:00".`,
-  );
+  for (const candidate of explicitFormatCandidates(text)) {
+    const parsed = parseExplicitFormats(candidate, zone, DATE_TIME_FORMATS, DATE_ONLY_FORMATS);
+    if (parsed) return parsed;
+  }
+
+  throw timestampParseError(rawInput);
 }

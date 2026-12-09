@@ -26,6 +26,7 @@ import {
   isValidIanaTimezone,
   listIanaTimezones,
   parseTimestampInput,
+  TIMESTAMP_INPUT_EXAMPLES,
   TimestampParseError,
 } from '../timestamp';
 import { getTranslateAdapter, TranslateAdapterError } from '../adapters/translate';
@@ -102,7 +103,9 @@ const data = new SlashCommandBuilder()
       .addStringOption((opt) =>
         opt
           .setName('text')
-          .setDescription('Date/time, e.g. "2027-03-05 15:00" or "March 5 2027 3pm"')
+          .setDescription(
+            `Date/time, e.g. "${TIMESTAMP_INPUT_EXAMPLES[0]}" or "${TIMESTAMP_INPUT_EXAMPLES[1]}"`,
+          )
           .setRequired(true)
           .setMaxLength(100),
       )

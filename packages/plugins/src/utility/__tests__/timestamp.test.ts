@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { command as utilityCommand } from '../commands/utility';
 import {
   isValidIanaTimezone,
   listIanaTimezones,
   parseTimestampInput,
+  TIMESTAMP_INPUT_EXAMPLES,
   TimestampParseError,
 } from '../timestamp';
 
@@ -76,5 +78,150 @@ describe('parseTimestampInput', () => {
 
   it('throws TimestampParseError for unparseable text', () => {
     expect(() => parseTimestampInput('not a date at all !!', 'UTC')).toThrow(TimestampParseError);
+  });
+});
+
+const TIMESTAMP_OPTION_DESCRIPTION = 'Date/time, e.g. "2027-03-05 15:00" or "March 5 2027 3pm"';
+
+describe('timestamp option hint', () => {
+  it('parses every TIMESTAMP_INPUT_EXAMPLES entry', () => {
+    for (const example of TIMESTAMP_INPUT_EXAMPLES) {
+      expect(() => parseTimestampInput(example, 'UTC')).not.toThrow();
+    }
+
+    const utc = parseTimestampInput('March 5 2027 3pm', 'UTC');
+    expect(utc.toISO()).toBe('2027-03-05T15:00:00.000Z');
+    expect(utc.hour).toBe(15);
+    expect(utc.minute).toBe(0);
+
+    const denver = parseTimestampInput('March 5 2027 3pm', 'America/Denver');
+    expect(denver.toISO()).toBe('2027-03-05T15:00:00.000-07:00');
+    expect(denver.zoneName).toBe('America/Denver');
+    expect(denver.hour).toBe(15);
+    expect(denver.minute).toBe(0);
+  });
+
+  it('parses every example quoted in the parse-error message', () => {
+    let message = '';
+    try {
+      parseTimestampInput('not a date at all !!', 'UTC');
+    } catch (err) {
+      expect(err).toBeInstanceOf(TimestampParseError);
+      message = err instanceof Error ? err.message : '';
+    }
+
+    expect(message).toBe(
+      'Could not parse "not a date at all !!" as a date/time. Try something like "2027-03-05 15:00", "March 5 2027 3:00 PM", or "15:00".',
+    );
+
+    const examples = [...(message.split('Try something like ')[1] ?? '').matchAll(/"([^"]+)"/g)].map(
+      (match) => match[1],
+    );
+    expect(examples.length).toBeGreaterThan(0);
+    for (const example of examples) {
+      expect(() => parseTimestampInput(example ?? '', 'UTC')).not.toThrow();
+    }
+  });
+
+  it.each([
+    ['March 5 2027 3pm', 15, 0],
+    ['Mar 5, 2027 3 PM', 15, 0],
+    ['march 5, 2027 3:30pm', 15, 30],
+    ['Mar 5 2027 3pm', 15, 0],
+    ['March 5, 2027 3 pm', 15, 0],
+    ['March  5  2027  3pm', 15, 0],
+  ] as const)('%s is 2027-03-05 %i:%i in the given zone', (input, hour, minute) => {
+    for (const zone of ['UTC', 'America/Denver'] as const) {
+      const dt = parseTimestampInput(input, zone);
+      expect(dt.zoneName).toBe(zone);
+      expect(dt.year).toBe(2027);
+      expect(dt.month).toBe(3);
+      expect(dt.day).toBe(5);
+      expect(dt.hour).toBe(hour);
+      expect(dt.minute).toBe(minute);
+      expect(dt.second).toBe(0);
+    }
+  });
+
+  it('builds the timestamp option description from TIMESTAMP_INPUT_EXAMPLES', () => {
+    const json = utilityCommand.data.toJSON();
+    const timestamp = json.options?.find((option) => option.name === 'timestamp') as
+      { options?: { name: string; description?: string }[] } | undefined;
+    const description = timestamp?.options?.find((option) => option.name === 'text')?.description;
+
+    expect(description).toBe(TIMESTAMP_OPTION_DESCRIPTION);
+    expect(description).toBe(
+      `Date/time, e.g. "${TIMESTAMP_INPUT_EXAMPLES[0]}" or "${TIMESTAMP_INPUT_EXAMPLES[1]}"`,
+    );
+  });
+});
+
+describe('inputs that already parsed keep the original result', () => {
+  // Clock fixed at 2026-06-15T18:00:00.000Z so time-only strings ("15:00", "3 pm") have a stable date.
+  // Expected instants were recorded from the original parser on main (324b582) before this change.
+  const fixedNow = Date.UTC(2026, 5, 15, 18, 0, 0);
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it.each([
+    // ISO date
+    ['2027-03-05', 'UTC', '2027-03-05T00:00:00.000Z'],
+    ['2027-03-05', 'America/Denver', '2027-03-05T00:00:00.000-07:00'],
+    // ISO datetime with offset
+    ['2027-03-05T15:00:00-07:00', 'UTC', '2027-03-05T22:00:00.000Z'],
+    ['2027-03-05T15:00:00-07:00', 'America/Denver', '2027-03-05T15:00:00.000-07:00'],
+    // RFC 2822
+    ['Fri, 05 Mar 2027 15:00:00 +0000', 'UTC', '2027-03-05T15:00:00.000Z'],
+    ['Fri, 05 Mar 2027 15:00:00 +0000', 'America/Denver', '2027-03-05T08:00:00.000-07:00'],
+    // yyyy-MM-dd HH:mm
+    ['2027-03-05 15:00', 'UTC', '2027-03-05T15:00:00.000Z'],
+    ['2027-03-05 15:00', 'America/Denver', '2027-03-05T15:00:00.000-07:00'],
+    // MM/dd/yyyy h:mm a
+    ['03/05/2027 3:00 PM', 'UTC', '2027-03-05T15:00:00.000Z'],
+    ['03/05/2027 3:00 PM', 'America/Denver', '2027-03-05T15:00:00.000-07:00'],
+    // MMMM d, yyyy h:mm a
+    ['March 5, 2027 3:00 PM', 'UTC', '2027-03-05T15:00:00.000Z'],
+    ['March 5, 2027 3:00 PM', 'America/Denver', '2027-03-05T15:00:00.000-07:00'],
+    ['March 5, 2027 3:00 pm', 'UTC', '2027-03-05T15:00:00.000Z'],
+    ['March 5, 2027 3:00 pm', 'America/Denver', '2027-03-05T15:00:00.000-07:00'],
+    // d MMMM yyyy HH:mm
+    ['5 March 2027 15:00', 'UTC', '2027-03-05T15:00:00.000Z'],
+    ['5 March 2027 15:00', 'America/Denver', '2027-03-05T15:00:00.000-07:00'],
+    // date-only forms
+    ['2027/03/05', 'UTC', '2027-03-05T00:00:00.000Z'],
+    ['2027/03/05', 'America/Denver', '2027-03-05T00:00:00.000-07:00'],
+    ['03/05/2027', 'UTC', '2027-03-05T00:00:00.000Z'],
+    ['03/05/2027', 'America/Denver', '2027-03-05T00:00:00.000-07:00'],
+    ['3/5/2027', 'UTC', '2027-03-05T00:00:00.000Z'],
+    ['3/5/2027', 'America/Denver', '2027-03-05T00:00:00.000-07:00'],
+    ['March 5, 2027', 'UTC', '2027-03-05T00:00:00.000Z'],
+    ['March 5, 2027', 'America/Denver', '2027-03-05T00:00:00.000-07:00'],
+    ['March 5 2027', 'UTC', '2027-03-05T00:00:00.000Z'],
+    ['March 5 2027', 'America/Denver', '2027-03-05T00:00:00.000-07:00'],
+    ['Mar 5, 2027', 'UTC', '2027-03-05T00:00:00.000Z'],
+    ['Mar 5, 2027', 'America/Denver', '2027-03-05T00:00:00.000-07:00'],
+    ['5 March 2027', 'UTC', '2027-03-05T00:00:00.000Z'],
+    ['5 March 2027', 'America/Denver', '2027-03-05T00:00:00.000-07:00'],
+    // Bare "Mar 5 2027" reached Date.parse on the original parser (midnight UTC, then shown in the zone).
+    ['Mar 5 2027', 'UTC', '2027-03-05T00:00:00.000Z'],
+    ['Mar 5 2027', 'America/Denver', '2027-03-04T17:00:00.000-07:00'],
+    // Extra whitespace the platform parser already accepted, also via Date.parse.
+    ['March  5,  2027  3:00 PM', 'UTC', '2027-03-05T15:00:00.000Z'],
+    ['March  5,  2027  3:00 PM', 'America/Denver', '2027-03-05T08:00:00.000-07:00'],
+    ['March  5  2027', 'UTC', '2027-03-05T00:00:00.000Z'],
+    ['March  5  2027', 'America/Denver', '2027-03-04T17:00:00.000-07:00'],
+    ['2027-03-05  15:00', 'UTC', '2027-03-05T15:00:00.000Z'],
+    ['2027-03-05  15:00', 'America/Denver', '2027-03-05T08:00:00.000-07:00'],
+    // time-only, against the fixed clock above
+    ['15:00', 'UTC', '2026-06-15T15:00:00.000Z'],
+    ['15:00', 'America/Denver', '2026-06-15T15:00:00.000-06:00'],
+    ['3 pm', 'UTC', '2026-06-15T15:00:00.000Z'],
+    ['3 pm', 'America/Denver', '2026-06-15T15:00:00.000-06:00'],
+  ] as const)('%j in %s', (input, zone, iso) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(fixedNow);
+    expect(parseTimestampInput(input, zone).toISO()).toBe(iso);
   });
 });
