@@ -6,6 +6,7 @@ import { Badge, Button, PageHeader, useToast } from '@pavisie/ui';
 import { useAutomodEvents, useAutomodRules, useReviewAutomodEvent } from '@/lib/dashboard/automod-queries';
 import { ApiClientError } from '@/lib/dashboard/api';
 import { DataTable } from '../data-table';
+import { ErrorState } from '../error-state';
 
 /** False-positive review queue (TASK: "Review queue tab (pending events with Confirm/False positive)"). */
 export function ReviewQueueTab() {
@@ -14,7 +15,7 @@ export function ReviewQueueTab() {
     reviewStatus: 'PENDING',
     limit: 50,
   });
-  const { data: rules } = useAutomodRules(guildId);
+  const { data: rules, error: rulesError, refetch: refetchRules } = useAutomodRules(guildId);
   const review = useReviewAutomodEvent(guildId);
   const { toast } = useToast();
 
@@ -45,6 +46,8 @@ export function ReviewQueueTab() {
         title="Review queue"
         description="Automod matches waiting for a moderator to confirm or dismiss."
       />
+
+      {rulesError && !error ? <ErrorState error={rulesError} onRetry={() => refetchRules()} /> : null}
 
       <DataTable
         columns={[
