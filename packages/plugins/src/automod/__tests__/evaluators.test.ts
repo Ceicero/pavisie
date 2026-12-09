@@ -395,6 +395,154 @@ describe('WORD_FILTER', () => {
   });
 });
 
+describe('WORD_FILTER — text normalization', () => {
+  const rule = (words: string[], overrides: Partial<{ wholeWord: boolean; caseSensitive: boolean }> = {}) =>
+    ({
+      type: 'WORD_FILTER',
+      words,
+      wholeWord: true,
+      caseSensitive: false,
+      ...overrides,
+    }) as AutomodRuleConfig;
+  const run = (config: AutomodRuleConfig, content: string) =>
+    evaluateMessageRule(config, { message: msg({ content }), windowStore: new MemoryWindowStore() });
+
+  it('matches text hidden with zero-width and other invisible characters', async () => {
+    const config = rule(['badword']);
+    expect((await run(config, 'a b\u200Ba\u200Cd\u200Dw\u2060o\uFEFFr\u00ADd here')).matched).toBe(true);
+    expect((await run(config, 'ba\uFE0Fdword')).matched).toBe(true);
+  });
+
+  it('matches fullwidth and styled Unicode letters', async () => {
+    const config = rule(['badword']);
+    expect((await run(config, '\uFF42\uFF41\uFF44\uFF57\uFF4F\uFF52\uFF44')).matched).toBe(true);
+    expect((await run(config, '\u{1D41B}\u{1D41A}\u{1D41D}word')).matched).toBe(true);
+  });
+
+  it('matches Cyrillic and Greek lookalike letters', async () => {
+    const config = rule(['badword']);
+    expect((await run(config, 'b\u0430dw\u043Erd')).matched).toBe(true);
+    expect((await run(config, 'b\u03B1dw\u03BFrd')).matched).toBe(true);
+  });
+
+  it('matches common leetspeak', async () => {
+    const config = rule(['badword']);
+    expect((await run(config, 'b4dw0rd')).matched).toBe(true);
+    expect((await run(config, 'B@DW0RD')).matched).toBe(true);
+  });
+
+  it('matches stretched words, including words with a real double letter', async () => {
+    expect((await run(rule(['badword']), 'baaaaadword')).matched).toBe(true);
+    expect((await run(rule(['cool']), 'so cooooool')).matched).toBe(true);
+    expect((await run(rule(['ass']), 'assssss')).matched).toBe(true);
+  });
+
+  it('matches a term written with lookalikes or leetspeak, because the term is normalized the same way', async () => {
+    expect((await run(rule(['b4dw0rd']), 'a badword here')).matched).toBe(true);
+    expect((await run(rule(['b\u0430dword']), 'a badword here')).matched).toBe(true);
+    expect((await run(rule(['b4dw0rd']), 'a b\u0430dw\u043Erd here')).matched).toBe(true);
+  });
+
+  it('matches separated letters in a substring rule', async () => {
+    const config = rule(['badword'], { wholeWord: false });
+    expect((await run(config, 'b.a.d.w.o.r.d')).matched).toBe(true);
+    expect((await run(config, 'b-a_d*w+o~r|d')).matched).toBe(true);
+    expect((await run(config, 'b a d w o r d')).matched).toBe(true);
+    expect((await run(config, 'xx badw\u200Bord xx')).matched).toBe(true);
+  });
+
+  it('keeps the original text and the configured term in the evidence', async () => {
+    const config = rule(['BadWord']);
+    const content = 'b\u200Ba\u200Cdw0rd';
+    const message = msg({ content });
+    const result = await evaluateMessageRule(config, { message, windowStore: new MemoryWindowStore() });
+    expect(result.matched).toBe(true);
+    expect(result.evidence).toEqual({ matchedWord: 'BadWord' });
+    // The message handed to the filter is never rewritten.
+    expect(message.content).toBe(content);
+    expect(JSON.stringify(result)).not.toContain('badw0rd');
+  });
+
+  it('does not match a whole-word term inside a longer word', async () => {
+    const config = rule(['ass']);
+    expect((await run(config, 'a class act')).matched).toBe(false);
+    expect((await run(config, 'assassin')).matched).toBe(false);
+    expect((await run(config, 'passing')).matched).toBe(false);
+    expect((await run(config, 'badwords')).matched).toBe(false);
+  });
+
+  it('does not let stretching or leetspeak turn a short term into a common word', async () => {
+    expect((await run(rule(['ass']), 'as')).matched).toBe(false);
+    expect((await run(rule(['ass']), 'a s s')).matched).toBe(false);
+    expect((await run(rule(['cool']), 'col')).matched).toBe(false);
+    expect((await run(rule(['leet']), '1337')).matched).toBe(false);
+    expect((await run(rule(['spam']), 'sp4')).matched).toBe(false);
+  });
+
+  it('does not join ordinary words or merge across sentences in a substring rule', async () => {
+    const config = rule(['ass'], { wholeWord: false });
+    expect((await run(config, 'has so much')).matched).toBe(false);
+    expect((await run(config, 'this is a test')).matched).toBe(false);
+    expect((await run(config, 'a b')).matched).toBe(false);
+    // A joined compact form shorter than three characters is not matched on its own.
+    expect((await run(rule(['a.b'], { wholeWord: false }), 'ab')).matched).toBe(false);
+  });
+
+  it('does not strip accents, so accented words in other languages stay distinct', async () => {
+    expect((await run(rule(['cafe']), 'un caf\u00E9')).matched).toBe(false);
+  });
+
+  it('leaves plain numbers alone', async () => {
+    expect((await run(rule(['2026']), 'in 2026 we')).matched).toBe(true);
+    expect((await run(rule(['3.14']), 'pi is 3.14')).matched).toBe(true);
+    expect((await run(rule(['1337']), 'room 7331')).matched).toBe(false);
+  });
+
+  it('keeps case-sensitive rules case-sensitive', async () => {
+    const config = rule(['BADWORD'], { caseSensitive: true });
+    expect((await run(config, 'badword')).matched).toBe(false);
+    expect((await run(config, 'B4DWORD')).matched).toBe(false);
+    expect((await run(config, 'BADWORD')).matched).toBe(true);
+    // A lookalike capital still counts as that capital, and invisible characters are still removed.
+    expect((await run(config, 'B\u0410DWORD')).matched).toBe(true);
+    expect((await run(config, 'BAD\u200BWORD')).matched).toBe(true);
+  });
+
+  it('still matches a term made of digits as a substring of a longer token', async () => {
+    // Leetspeak would rewrite the digits in "x420y"; the text as written is checked first.
+    expect((await run(rule(['420'], { wholeWord: false }), 'x420y')).matched).toBe(true);
+  });
+
+  it('does not change the regex filter, which keeps matching the text as written', async () => {
+    const config = { type: 'REGEX_FILTER', pattern: 'badword', flags: 'i' } as AutomodRuleConfig;
+    expect((await run(config, 'badword')).matched).toBe(true);
+    expect((await run(config, 'bad\u200Bword')).matched).toBe(false);
+  });
+
+  it('does not change duplicate detection, which keeps its own text handling', async () => {
+    const config = { type: 'DUPLICATE_MESSAGES', maxDuplicates: 2, windowSeconds: 60 } as AutomodRuleConfig;
+    const store = new MemoryWindowStore();
+    const send = (content: string) =>
+      evaluateMessageRule(config, { message: msg({ content }), windowStore: store });
+    await send('same words');
+    expect((await send('same w\u200Bords')).matched).toBe(false);
+    expect((await send('SAME  words')).matched).toBe(true);
+  });
+
+  it('stays fast with a full word list and a long, hostile message', async () => {
+    const words = Array.from({ length: 500 }, (_, i) => `term${i}x${'y'.repeat(50)}`);
+    for (const wholeWord of [true, false]) {
+      const config = rule(words, { wholeWord });
+      const messages = ['a.'.repeat(1000), ' a'.repeat(1000), 'y'.repeat(2000), 'term1x'.repeat(300)];
+      const start = Date.now();
+      for (const content of messages) {
+        expect((await run(config, content)).matched).toBe(false);
+      }
+      expect(Date.now() - start).toBeLessThan(2000);
+    }
+  });
+});
+
 describe('CAPS', () => {
   const config: AutomodRuleConfig = { type: 'CAPS', minLength: 5, maxCapsPercent: 70 };
 
