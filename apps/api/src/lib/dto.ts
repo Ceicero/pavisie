@@ -30,6 +30,7 @@ import type {
   TicketDto,
   WebhookEndpointDto,
 } from '@pavisie/types';
+import { isCaseNotApplied } from '@pavisie/plugins/moderation/not-applied';
 
 const ACTOR_TYPE_MAP: Record<AuditLog['actorType'], AuditLogEntryDto['actorType']> = {
   USER: 'user',
@@ -71,6 +72,7 @@ export function toModerationCaseDto(row: ModerationCase): ModerationCaseDto {
     durationMs: row.durationMs,
     expiresAt: row.expiresAt ? row.expiresAt.toISOString() : null,
     expiredAt: row.expiredAt ? row.expiredAt.toISOString() : null,
+    notApplied: isCaseNotApplied(row.metadata),
     dmSent: row.dmSent,
     metadata: (row.metadata as Record<string, unknown> | null) ?? {},
     source: row.source,
