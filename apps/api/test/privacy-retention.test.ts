@@ -192,24 +192,26 @@ describe('GET /guilds/:guildId/privacy/retention', () => {
 
   it('401s without a session', async () => {
     const store = retentionStore({});
-    const { app } = await setUp(store);
+    const { app, prismaCalls } = await setUp(store);
 
     const res = await app.inject({ method: 'GET', url: URL });
 
     expect(res.statusCode).toBe(401);
     expect(res.json()).not.toHaveProperty('auditLogRetentionDays');
+    expect(prismaCalls.some((c) => c.model === 'dataRetentionPolicy')).toBe(false);
     await app.close();
   });
 
   it('403s for a user who cannot manage this guild, and returns no policy', async () => {
     const store = retentionStore({ logEventDays: 33 });
-    const { app, headers } = await setUp(store, [OTHER_GUILD_ID]);
+    const { app, headers, prismaCalls } = await setUp(store, [OTHER_GUILD_ID]);
 
     const res = await app.inject({ method: 'GET', url: URL, headers });
 
     expect(res.statusCode).toBe(403);
     expect(res.json()).not.toHaveProperty('logRetentionDays');
     expect(res.body).not.toContain('33');
+    expect(prismaCalls.some((c) => c.model === 'dataRetentionPolicy')).toBe(false);
     await app.close();
   });
 
