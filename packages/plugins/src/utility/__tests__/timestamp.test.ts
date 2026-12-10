@@ -1,3 +1,4 @@
+import { DateTime } from 'luxon';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { command as utilityCommand } from '../commands/utility';
 import {
@@ -204,16 +205,6 @@ describe('inputs that already parsed keep the original result', () => {
     ['Mar 5, 2027', 'America/Denver', '2027-03-05T00:00:00.000-07:00'],
     ['5 March 2027', 'UTC', '2027-03-05T00:00:00.000Z'],
     ['5 March 2027', 'America/Denver', '2027-03-05T00:00:00.000-07:00'],
-    // Bare "Mar 5 2027" reached Date.parse on the original parser (midnight UTC, then shown in the zone).
-    ['Mar 5 2027', 'UTC', '2027-03-05T00:00:00.000Z'],
-    ['Mar 5 2027', 'America/Denver', '2027-03-04T17:00:00.000-07:00'],
-    // Extra whitespace the platform parser already accepted, also via Date.parse.
-    ['March  5,  2027  3:00 PM', 'UTC', '2027-03-05T15:00:00.000Z'],
-    ['March  5,  2027  3:00 PM', 'America/Denver', '2027-03-05T08:00:00.000-07:00'],
-    ['March  5  2027', 'UTC', '2027-03-05T00:00:00.000Z'],
-    ['March  5  2027', 'America/Denver', '2027-03-04T17:00:00.000-07:00'],
-    ['2027-03-05  15:00', 'UTC', '2027-03-05T15:00:00.000Z'],
-    ['2027-03-05  15:00', 'America/Denver', '2027-03-05T08:00:00.000-07:00'],
     // time-only, against the fixed clock above
     ['15:00', 'UTC', '2026-06-15T15:00:00.000Z'],
     ['15:00', 'America/Denver', '2026-06-15T15:00:00.000-06:00'],
@@ -223,5 +214,30 @@ describe('inputs that already parsed keep the original result', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(fixedNow);
     expect(parseTimestampInput(input, zone).toISO()).toBe(iso);
+  });
+
+  // These rows go through Date.parse, which reads them in the machine's local zone,
+  // so the wall-clock parts are checked locally.
+  it.each([
+    ['Mar 5 2027', 'UTC', 0],
+    ['Mar 5 2027', 'America/Denver', 0],
+    ['March  5,  2027  3:00 PM', 'UTC', 15],
+    ['March  5,  2027  3:00 PM', 'America/Denver', 15],
+    ['March  5  2027', 'UTC', 0],
+    ['March  5  2027', 'America/Denver', 0],
+    ['2027-03-05  15:00', 'UTC', 15],
+    ['2027-03-05  15:00', 'America/Denver', 15],
+  ] as const)('%j in %s', (input, zone, hour) => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(fixedNow);
+    expect(Number.isNaN(Date.parse(input))).toBe(false);
+    const result = parseTimestampInput(input, zone);
+    expect(result.toISO()).toBe(DateTime.fromMillis(Date.parse(input), { zone }).toISO());
+    const local = result.setZone('local');
+    expect(local.year).toBe(2027);
+    expect(local.month).toBe(3);
+    expect(local.day).toBe(5);
+    expect(local.hour).toBe(hour);
+    expect(local.minute).toBe(0);
   });
 });
