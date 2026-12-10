@@ -13,6 +13,7 @@ import {
 } from '@pavisie/ui';
 import { useGuilds } from '@/lib/dashboard/queries';
 import { API_BASE_URL } from '@/lib/dashboard/api';
+import type { GuildSummary } from '@pavisie/types';
 
 export interface GuildSwitcherProps {
   currentGuildId: string;
@@ -29,9 +30,19 @@ function GuildIcon({ name, iconUrl }: { name: string; iconUrl: string | null }) 
   );
 }
 
+/** Label for the switcher trigger: "Something went wrong" when the guild list failed, else the current guild's name, else "Select a server". */
+export function guildSwitcherLabel(
+  guilds: GuildSummary[] | undefined,
+  currentGuildId: string,
+  hasError: boolean,
+): string {
+  if (hasError) return 'Something went wrong';
+  return guilds?.find((g) => g.id === currentGuildId)?.name ?? 'Select a server';
+}
+
 /** Dropdown for switching between guilds the user manages, from the sidebar header. */
 export function GuildSwitcher({ currentGuildId }: GuildSwitcherProps) {
-  const { data: guilds } = useGuilds();
+  const { data: guilds, error, refetch } = useGuilds();
   const router = useRouter();
   const current = guilds?.find((g) => g.id === currentGuildId);
 
@@ -40,12 +51,13 @@ export function GuildSwitcher({ currentGuildId }: GuildSwitcherProps) {
       <DropdownMenuTrigger className="flex w-full min-w-0 items-center gap-2 rounded-md border border-border bg-background px-2.5 py-2 text-left text-sm shadow-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
         <GuildIcon name={current?.name ?? 'Guild'} iconUrl={current?.iconUrl ?? null} />
         <span className="sr-only">Switch server: </span>
-        <span className="min-w-0 flex-1 truncate font-medium">{current?.name ?? 'Select a server'}</span>
+        <span className="min-w-0 flex-1 truncate font-medium">{guildSwitcherLabel(guilds, currentGuildId, Boolean(error))}</span>
         <ChevronsUpDown className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
       </DropdownMenuTrigger>
       <DropdownMenuContent className="w-64" align="start">
         <DropdownMenuLabel>Your servers</DropdownMenuLabel>
         <DropdownMenuSeparator />
+        {error ? <DropdownMenuItem onSelect={() => refetch()}>Try again</DropdownMenuItem> : null}
         {(guilds ?? [])
           .filter((g) => g.botPresent)
           .map((g) => (
