@@ -1,11 +1,45 @@
 import type { SlashCommandBuilder } from 'discord.js';
-import { assertStaffLevel, listEmbed, type CommandContext } from '../../sdk';
+import { assertStaffLevel, discordErrorCode, listEmbed, type CommandContext } from '../../sdk';
 import type { EnforcerConfig } from '../manifest';
 
 export function addStatusSubcommand(builder: SlashCommandBuilder): SlashCommandBuilder {
   return builder.addSubcommand((sub) =>
     sub.setName('status').setDescription('Show Enforcer setup status, health, and configuration.'),
   ) as SlashCommandBuilder;
+}
+
+const UNKNOWN_CHANNEL = 10003;
+const UNKNOWN_ROLE = 10011;
+
+type RefState = 'unset' | 'present' | 'missing';
+
+interface RefManager {
+  cache: { has(id: string): boolean };
+  fetch(id: string): Promise<unknown>;
+}
+
+/**
+ * Whether a stored role or channel id still exists. A cache miss falls back to a fetch, and only Discord's
+ * "unknown" error for that kind of object counts as missing. Any other outcome (an empty result, network,
+ * permissions, rate limit) is treated as present so the stored mention is still shown.
+ */
+async function resolveRef(manager: RefManager, id: string | null, unknownCode: number): Promise<RefState> {
+  if (!id) return 'unset';
+  if (manager.cache.has(id)) return 'present';
+  try {
+    await manager.fetch(id);
+    return 'present';
+  } catch (err) {
+    return discordErrorCode(err) === unknownCode ? 'missing' : 'present';
+  }
+}
+
+const NOT_SET = '_Not set — run `/enforcer setup`_';
+
+function describeRef(state: RefState, mention: string, kind: 'role' | 'channel'): string {
+  if (state === 'unset') return NOT_SET;
+  if (state === 'missing') return `_Configured ${kind} no longer exists — run \`/enforcer setup\`_`;
+  return mention;
 }
 
 export async function executeStatus(c: CommandContext): Promise<void> {
@@ -21,13 +55,20 @@ export async function executeStatus(c: CommandContext): Promise<void> {
     where: { guildId: c.guildId, kind: 'FLAG', status: 'PENDING' },
   });
 
+  const guild = c.interaction.guild;
+  const [ledgerState, flagState, muteState] = await Promise.all([
+    resolveRef(guild.channels, config.ledgerChannelId, UNKNOWN_CHANNEL),
+    resolveRef(guild.channels, config.flagChannelId, UNKNOWN_CHANNEL),
+    resolveRef(guild.roles, config.muteRoleId, UNKNOWN_ROLE),
+  ]);
+
   const lines = [
     `Enabled: ${enforcerEnabled ? 'Yes' : 'No — run `/plugin enable enforcer`'}`,
     `Moderation plugin: ${moderationEnabled ? 'Enabled ✅' : 'Disabled ❌ — Enforcer decisions cannot execute without it'}`,
     `Message Content intent: ${c.ctx.intentsEnabled.messageContent ? 'Enabled — automatic flagging is active' : 'Disabled — manual flagging only (context menu / `/enforcer flag`)'}`,
-    `Ledger channel: ${config.ledgerChannelId ? `<#${config.ledgerChannelId}> (${config.ledgerVisibility})` : '_Not set — run `/enforcer setup`_'}`,
-    `Flag-queue channel: ${config.flagChannelId ? `<#${config.flagChannelId}>` : '_Not set — run `/enforcer setup`_'}`,
-    `Mute role: ${config.muteRoleId ? `<@&${config.muteRoleId}>` : '_Not set_'}`,
+    `Ledger channel: ${describeRef(ledgerState, `<#${config.ledgerChannelId}> (${config.ledgerVisibility})`, 'channel')}`,
+    `Flag-queue channel: ${describeRef(flagState, `<#${config.flagChannelId}>`, 'channel')}`,
+    `Mute role: ${describeRef(muteState, `<@&${config.muteRoleId}>`, 'role')}`,
     `Capture context: ${config.captureContext ? `On (${config.contextBefore} before / ${config.contextAfter} after)` : 'Off — flags carry only a jump link'}`,
     `Auto-flagging: ${config.autoFlagEnabled ? 'On' : 'Off'}`,
     `Exempt staff from auto-flagging: ${config.exemptStaff ? 'Yes' : 'No'}`,
