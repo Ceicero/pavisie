@@ -11,26 +11,30 @@ export interface ErrorStateProps {
 
 /** Standard error display for a failed query, with a human message and an optional retry button. Renders with `role="alert"` instead of EmptyState's default `role="status"`. */
 export function ErrorState({ error, onRetry, title = 'Something went wrong' }: ErrorStateProps) {
-  const description =
-    error instanceof ApiClientError
+  const forbidden =
+    error instanceof ApiClientError && error.status === 403 && error.code === 'permission_denied';
+  const description = forbidden
+    ? undefined
+    : error instanceof ApiClientError
       ? error.message
       : error instanceof Error
         ? error.message
         : 'An unexpected error occurred.';
+  const retry = forbidden ? undefined : onRetry;
   const support = supportServerUrl();
-  const hasAction = Boolean(onRetry) || Boolean(support);
+  const hasAction = Boolean(retry) || Boolean(support);
 
   return (
     <EmptyState
       role="alert"
       icon={<AlertTriangle aria-hidden="true" />}
-      title={title}
+      title={forbidden && error instanceof ApiClientError ? error.message : title}
       description={description}
       action={
         hasAction ? (
           <div className="flex flex-wrap items-center justify-center gap-2">
-            {onRetry ? (
-              <Button variant="outline" onClick={onRetry}>
+            {retry ? (
+              <Button variant="outline" onClick={retry}>
                 Try again
               </Button>
             ) : null}
