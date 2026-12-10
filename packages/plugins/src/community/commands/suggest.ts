@@ -1,4 +1,5 @@
 import { SlashCommandBuilder } from 'discord.js';
+import { resolveLocale } from '@pavisie/core';
 import { Prisma, type PrismaClient, type Suggestion } from '@pavisie/database';
 import { errorEmbed, resolveTextChannel, successEmbed, type PluginCommand } from '../../sdk';
 import { isMissingChannelPermission, nonBlank } from '../command-input';
@@ -90,8 +91,15 @@ export const command: PluginCommand = {
       let threadId: string | null = null;
       if (config.suggestions.threads && message.thread === null) {
         try {
+          // The thread is public, so its name follows the server locale. `t` is the invoking user's locale.
           const thread = await message.startThread({
-            name: `Suggestion #${suggestion.number}`.slice(0, 100),
+            name: ctx
+              .t(
+                'suggestions.embedTitle',
+                { number: suggestion.number },
+                resolveLocale(interaction.guildLocale),
+              )
+              .slice(0, 100),
             autoArchiveDuration: 1440,
           });
           threadId = thread.id;
