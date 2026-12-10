@@ -32,6 +32,18 @@ function setQueryError(client: QueryClient, queryKey: readonly unknown[], error:
   });
 }
 
+function setQueryErrorKeepingData(client: QueryClient, queryKey: readonly unknown[], error: Error): void {
+  client.getQueryCache().find({ queryKey })?.setState({
+    status: 'error',
+    fetchStatus: 'idle',
+    error,
+    errorUpdateCount: 1,
+    errorUpdatedAt: Date.now(),
+    fetchFailureCount: 1,
+    fetchFailureReason: error,
+  });
+}
+
 function renderSwitcher(currentGuildId: string, setup: (client: QueryClient) => void): string {
   const client = new QueryClient({
     defaultOptions: {
@@ -56,6 +68,11 @@ describe('guildSwitcherLabel', () => {
     expect(guildSwitcherLabel(guilds, 'g1', true)).toBe('Something went wrong');
   });
 
+  it('error with cached guilds shows the guild name', () => {
+    // The component passes `Boolean(error) && !guilds` as hasError, so cached guilds make it false.
+    expect(guildSwitcherLabel(guilds, 'g1', false)).toBe('Alpha Guild');
+  });
+
   it('returns the current guild name when loaded', () => {
     expect(guildSwitcherLabel(guilds, 'g2', false)).toBe('Beta Guild');
   });
@@ -76,6 +93,15 @@ describe('GuildSwitcher trigger', () => {
     });
     expect(html).toContain('Something went wrong');
     expect(html).not.toContain('Select a server');
+  });
+
+  it('error with cached guilds keeps the guild name in the trigger', () => {
+    const html = renderSwitcher('g1', (client) => {
+      client.setQueryData(queryKeys.guilds, guilds);
+      setQueryErrorKeepingData(client, queryKeys.guilds, new Error('refetch failed'));
+    });
+    expect(html).toContain('Alpha Guild');
+    expect(html).not.toContain('Something went wrong');
   });
 
   it('shows the current guild name in the trigger when loaded', () => {

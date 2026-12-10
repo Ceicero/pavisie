@@ -51,13 +51,13 @@ export function GuildSwitcher({ currentGuildId }: GuildSwitcherProps) {
       <DropdownMenuTrigger className="flex w-full min-w-0 items-center gap-2 rounded-md border border-border bg-background px-2.5 py-2 text-left text-sm shadow-sm hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
         <GuildIcon name={current?.name ?? 'Guild'} iconUrl={current?.iconUrl ?? null} />
         <span className="sr-only">Switch server: </span>
-        <span className="min-w-0 flex-1 truncate font-medium">{guildSwitcherLabel(guilds, currentGuildId, Boolean(error))}</span>
+        <span className="min-w-0 flex-1 truncate font-medium">{guildSwitcherLabel(guilds, currentGuildId, Boolean(error) && !guilds)}</span>
         <ChevronsUpDown className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
       </DropdownMenuTrigger>
       <DropdownMenuContent className="w-64" align="start">
         <DropdownMenuLabel>Your servers</DropdownMenuLabel>
         <DropdownMenuSeparator />
-        {error ? <DropdownMenuItem onSelect={() => refetch()}>Try again</DropdownMenuItem> : null}
+        {error && !guilds ? <DropdownMenuItem onSelect={() => refetch()}>Try again</DropdownMenuItem> : null}
         {(guilds ?? [])
           .filter((g) => g.botPresent)
           .map((g) => (
