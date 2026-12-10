@@ -20,15 +20,15 @@ interface RefManager {
 
 /**
  * Whether a stored role or channel id still exists. A cache miss falls back to a fetch, and only Discord's
- * "unknown" error for that kind of object counts as missing; any other failure (network, permissions, rate
- * limit) is treated as present so the stored mention is still shown.
+ * "unknown" error for that kind of object counts as missing. Any other outcome (an empty result, network,
+ * permissions, rate limit) is treated as present so the stored mention is still shown.
  */
 async function resolveRef(manager: RefManager, id: string | null, unknownCode: number): Promise<RefState> {
   if (!id) return 'unset';
   if (manager.cache.has(id)) return 'present';
   try {
-    const found = await manager.fetch(id);
-    return found ? 'present' : 'missing';
+    await manager.fetch(id);
+    return 'present';
   } catch (err) {
     return discordErrorCode(err) === unknownCode ? 'missing' : 'present';
   }

@@ -32,7 +32,7 @@ function defaultConfig(overrides: Partial<EnforcerConfig> = {}): EnforcerConfig 
 }
 
 /** How a fake manager answers for one id: in cache, fetched on a miss, or a fetch error. */
-type Lookup = 'cached' | 'fetched' | { code: number } | Error;
+type Lookup = 'cached' | 'fetched' | 'empty' | { code: number } | Error;
 
 function fakeManager(lookups: Record<string, Lookup>) {
   const cache = new Set(
@@ -138,6 +138,17 @@ describe('/enforcer status — mute role and channel lines', () => {
     const { mute, ledger, flag } = await statusLines({
       roles: { 'muted-1': { code: 50013 } },
       channels: { 'ledger-1': new Error('network down'), 'flag-1': { code: 50001 } },
+    });
+    expect(mute).toContain('<@&muted-1>');
+    expect(ledger).toContain('<#ledger-1>');
+    expect(flag).toContain('<#flag-1>');
+    expect(`${mute}${ledger}${flag}`).not.toContain('no longer exists');
+  });
+
+  it('keeps the stored mention when a fetch returns nothing without throwing', async () => {
+    const { mute, ledger, flag } = await statusLines({
+      roles: { 'muted-1': 'empty' },
+      channels: { 'ledger-1': 'empty', 'flag-1': 'empty' },
     });
     expect(mute).toContain('<@&muted-1>');
     expect(ledger).toContain('<#ledger-1>');
