@@ -82,8 +82,12 @@ export const command: PluginCommand = {
       suggestionId = suggestion.id;
       suggestionNumber = suggestion.number;
 
+      // The post is public, so the embed and thread name follow the server locale. `t` stays the invoking user's locale.
+      const guildLocale = resolveLocale(interaction.guildLocale);
+      const guildT = (key: string, vars?: Record<string, string | number>) => ctx.t(key, vars, guildLocale);
+
       const message = await channel.send({
-        embeds: [buildSuggestionEmbed(suggestion, t)],
+        embeds: [buildSuggestionEmbed(suggestion, guildT)],
         components: buildSuggestionComponents(suggestion.id),
       });
       messageId = message.id;
@@ -91,15 +95,8 @@ export const command: PluginCommand = {
       let threadId: string | null = null;
       if (config.suggestions.threads && message.thread === null) {
         try {
-          // The thread is public, so its name follows the server locale. `t` is the invoking user's locale.
           const thread = await message.startThread({
-            name: ctx
-              .t(
-                'suggestions.embedTitle',
-                { number: suggestion.number },
-                resolveLocale(interaction.guildLocale),
-              )
-              .slice(0, 100),
+            name: guildT('suggestions.embedTitle', { number: suggestion.number }).slice(0, 100),
             autoArchiveDuration: 1440,
           });
           threadId = thread.id;
