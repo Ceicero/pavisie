@@ -52,6 +52,8 @@ no-op without it (Discord doesn't deliver message text to the bot otherwise).
 `WORD_FILTER` normalizes message text (and each listed word) before matching, so look-alike and obfuscated spellings of a listed word still match; the original message text is what gets logged and shown.
 Whole-word rules also match common text variations.
 
+`INVITE_LINKS` and `SCAM_LINKS` also scan the text of a message's embeds, and a message is re-checked when its embeds change (for example when a link preview appears). The `WORD_FILTER` and other rules read the message text only. An update for a message the bot has not cached may arrive without its author, in which case there is nothing to re-check.
+
 A rule whose required privileged intent isn't enabled shows as **inactive: requires `<intent>`** in
 `/automod rule list`, `/automod rule view`, `/automod status`, and the dashboard, rather than silently failing.
 

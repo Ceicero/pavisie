@@ -1,12 +1,13 @@
 import type { z } from 'zod';
 import type { inviteLinksConfigSchema } from '../../schemas';
-import { extractInviteCodes } from '../text-utils';
+import { extractAllInviteCodes } from '../link-extract';
 import { NO_MATCH, type MessageEvaluator } from '../types';
 
 type Config = z.infer<typeof inviteLinksConfigSchema>;
 
 /**
- * Flags Discord invite links not in `allowedInviteCodes`. Requires the Message Content intent.
+ * Flags Discord invite links not in `allowedInviteCodes`, in the message text or its embeds; each code counts once.
+ * Requires the Message Content intent.
  *
  * `allowOwnServerInvites` needs to know the guild's own active invite codes, which isn't something a pure,
  * discord.js-free evaluator can fetch — the caller (`events/message-create.ts`) is responsible for merging the
@@ -14,7 +15,7 @@ type Config = z.infer<typeof inviteLinksConfigSchema>;
  * (best-effort; if the fetch fails or the bot lacks Manage Server, invites simply aren't auto-allowed that pass).
  */
 export const evaluateInviteLinks: MessageEvaluator<Config> = async ({ message }, config) => {
-  const codes = extractInviteCodes(message.content);
+  const codes = extractAllInviteCodes(message);
   if (codes.length === 0) return NO_MATCH;
 
   const allowed = new Set(config.allowedInviteCodes);

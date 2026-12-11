@@ -1,4 +1,5 @@
 import { ChannelType, type GuildMember, type Message, type PartialMessage } from 'discord.js';
+import { collectEmbedTexts } from './engine/link-extract';
 import type { NormalizedJoin, NormalizedMessage } from './engine/types';
 
 /**
@@ -21,6 +22,8 @@ export function normalizeMessage(
     authorId: message.author?.id ?? '',
     authorBot: message.author?.bot ?? false,
     content: hasContentIntent ? (message.content ?? '') : '',
+    // Embed text is only delivered with the same intent as message text, so it is dropped under the same condition.
+    embedTexts: hasContentIntent ? collectEmbedTexts(message.embeds) : [],
     userMentionCount: message.mentions?.users.size ?? 0,
     roleMentionCount: message.mentions?.roles.size ?? 0,
     everyoneMentioned: message.mentions?.everyone ?? false,

@@ -65,7 +65,7 @@ interface FakeMessage {
   deleted: () => boolean;
 }
 
-function fakeMessage(id: string, content: string): FakeMessage {
+function fakeMessage(id: string, content: string, embeds: unknown[] = []): FakeMessage {
   let deleted = false;
   const message = {
     id,
@@ -77,6 +77,7 @@ function fakeMessage(id: string, content: string): FakeMessage {
     member: null,
     channel: { nsfw: false },
     content,
+    embeds,
     mentions: { users: new Map(), roles: new Map(), everyone: false },
     attachments: new Map(),
     createdAt: new Date(),
@@ -180,6 +181,66 @@ describe('handleMessage — re-evaluation of an edited message', () => {
     await handleMessage(ctx, fakeMessage('reeval-m1', 'now with bananapants').message, {
       reevaluation: true,
     });
+    expect(created).toHaveLength(1);
+  });
+});
+
+describe('handleMessage — embeds', () => {
+  const inviteRule = () =>
+    fakeRule({
+      id: 'embed-invite-rule',
+      config: { type: 'INVITE_LINKS', allowOwnServerInvites: false, allowedInviteCodes: ['okcode'] },
+    });
+
+  it('acts on an invite that only appears in an embed', async () => {
+    const { ctx, created } = contextFor([inviteRule()]);
+    const { message } = fakeMessage('embed-m1', 'have a look', [{ description: 'join discord.gg/badcode' }]);
+
+    await handleMessage(ctx, message);
+
+    expect(created).toHaveLength(1);
+  });
+
+  it('acts when a re-check finds an embed that arrived after the message', async () => {
+    const { ctx, created } = contextFor([inviteRule()]);
+
+    await handleMessage(ctx, fakeMessage('embed-m2', 'have a look').message);
+    expect(created).toHaveLength(0);
+
+    await handleMessage(
+      ctx,
+      fakeMessage('embed-m2', 'have a look', [{ url: 'https://discord.gg/latecode' }]).message,
+      {
+        reevaluation: true,
+      },
+    );
+    expect(created).toHaveLength(1);
+  });
+
+  it('does not act on an allowed invite in an embed', async () => {
+    const { ctx, created } = contextFor([inviteRule()]);
+    await handleMessage(ctx, fakeMessage('embed-m3', 'x', [{ description: 'discord.gg/okcode' }]).message);
+    expect(created).toHaveLength(0);
+  });
+
+  it("skips a scam domain in an embed when it is on the rule's trusted domains", async () => {
+    const rule = fakeRule({
+      id: 'embed-scam-rule',
+      config: { type: 'SCAM_LINKS', useBuiltInList: false, blockedDomains: ['scam-example.com'] },
+    });
+    (rule as unknown as { trustedDomains: string[] }).trustedDomains = ['scam-example.com'];
+    const { ctx, created } = contextFor([rule]);
+    await handleMessage(ctx, fakeMessage('embed-m4', 'x', [{ url: 'https://scam-example.com/a' }]).message);
+    expect(created).toHaveLength(0);
+  });
+
+  it('acts on a scam domain in an embed that is not trusted', async () => {
+    const rule = fakeRule({
+      id: 'embed-scam-rule-2',
+      config: { type: 'SCAM_LINKS', useBuiltInList: false, blockedDomains: ['scam-example.com'] },
+    });
+    const { ctx, created } = contextFor([rule]);
+    await handleMessage(ctx, fakeMessage('embed-m5', 'x', [{ url: 'https://scam-example.com/a' }]).message);
     expect(created).toHaveLength(1);
   });
 });

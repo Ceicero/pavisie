@@ -27,6 +27,8 @@ export interface NormalizedMessage {
   authorBot: boolean;
   /** Empty string when the Message Content intent is not enabled — content-dependent evaluators must not be run in that case (see `RULE_TYPE_REQUIRED_INTENTS`). */
   content: string;
+  /** Text of the message's embeds, one entry per embed, already capped (see `link-extract.ts`). Only link rules read it; absent or empty when there are none. */
+  embedTexts?: string[];
   userMentionCount: number;
   roleMentionCount: number;
   everyoneMentioned: boolean;

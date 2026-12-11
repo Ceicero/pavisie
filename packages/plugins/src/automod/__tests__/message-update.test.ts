@@ -8,6 +8,13 @@ function cached(content: string) {
   return { partial: false, content };
 }
 
+const EMBED_A = { title: 'first preview', url: 'https://example.com/a' };
+const EMBED_B = { title: 'second preview', url: 'https://example.com/b' };
+
+function withEmbeds(content: string, embeds: { title: string; url: string }[]) {
+  return { partial: false, content, embeds };
+}
+
 describe('isContentEdit', () => {
   it('is true when the text actually changed', () => {
     expect(isContentEdit(CONTENT_ON, cached('before'), cached('after'))).toBe(true);
@@ -24,14 +31,40 @@ describe('isContentEdit', () => {
     expect(isContentEdit(CONTENT_ON, { partial: true, content: null }, cached('after'))).toBe(true);
   });
 
-  it('is false for a partial new message (the shape an embed unfurl actually arrives in)', () => {
+  it('is false for a partial new message that carries no embeds (a pin or flag change)', () => {
     expect(isContentEdit(CONTENT_ON, cached('before'), { partial: true, content: null })).toBe(false);
-    expect(isContentEdit(CONTENT_ON, { partial: true, content: null }, { partial: true, content: null })).toBe(
+    expect(
+      isContentEdit(CONTENT_ON, { partial: true, content: null }, { partial: true, content: null }),
+    ).toBe(false);
+  });
+
+  it('is true for a partial new message that brings embeds the old message did not have (an unfurl)', () => {
+    const unfurl = { partial: true, content: null, embeds: [EMBED_A] };
+    expect(isContentEdit(CONTENT_ON, cached('before'), unfurl)).toBe(true);
+    expect(isContentEdit(CONTENT_ON, { partial: true, content: null }, unfurl)).toBe(true);
+  });
+
+  it('is false for a partial new message whose embeds match the old message', () => {
+    const same = { partial: true, content: null, embeds: [EMBED_A] };
+    expect(isContentEdit(CONTENT_ON, withEmbeds('before', [EMBED_A]), same)).toBe(false);
+  });
+
+  it('is true when only the embeds changed on a full message', () => {
+    expect(isContentEdit(CONTENT_ON, withEmbeds('same', []), withEmbeds('same', [EMBED_A]))).toBe(true);
+    expect(isContentEdit(CONTENT_ON, withEmbeds('same', [EMBED_A]), withEmbeds('same', [EMBED_B]))).toBe(
+      true,
+    );
+  });
+
+  it('is false when the text and the embeds are both unchanged (a pin or flag change)', () => {
+    expect(isContentEdit(CONTENT_ON, withEmbeds('same', [EMBED_A]), withEmbeds('same', [EMBED_A]))).toBe(
       false,
     );
+    expect(isContentEdit(CONTENT_ON, withEmbeds('same', []), withEmbeds('same', []))).toBe(false);
   });
 
   it('is false without the Message Content intent, where every message looks empty', () => {
     expect(isContentEdit(CONTENT_OFF, cached(''), cached(''))).toBe(false);
+    expect(isContentEdit(CONTENT_OFF, cached(''), withEmbeds('', [EMBED_A]))).toBe(false);
   });
 });
