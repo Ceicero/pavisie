@@ -1,7 +1,7 @@
 'use client';
 
 import * as React from 'react';
-import type { TicketIntakeFieldDto, TicketPanelDto } from '@pavisie/types/tickets';
+import type { TicketIntakeFieldDto, TicketPanelDto, TicketsSettingsDto } from '@pavisie/types/tickets';
 import {
   Button,
   Dialog,
@@ -30,6 +30,7 @@ import {
 import { DiscordChannelSelect } from '../discord-selects';
 import { MultiRolePicker } from '../multi-role-picker';
 import { IntakeFormBuilder } from './intake-form-builder';
+import { ErrorState } from '../error-state';
 
 export interface PanelFormDialogProps {
   guildId: string;
@@ -53,11 +54,34 @@ const EMPTY: Draft = {
   intakeForm: null,
 };
 
+/**
+ * Starting intake form when "Ask questions before opening" is switched on: the draft's own form if it has one,
+ * otherwise the saved server default (an empty default stays empty). Null when settings haven't loaded, so the
+ * switch never starts from a blank question.
+ */
+export function intakeDefaultForToggle(
+  draftIntakeForm: TicketIntakeFieldDto[] | null | undefined,
+  settings: Pick<TicketsSettingsDto, 'intakeForm'> | undefined,
+): TicketIntakeFieldDto[] | null {
+  if (draftIntakeForm != null) return draftIntakeForm;
+  if (settings) return settings.intakeForm;
+  return null;
+}
+
+/** The intake switch waits for settings only when the draft has no intake form of its own to fall back on. */
+export function isIntakeSwitchDisabled(
+  pending: boolean,
+  settings: unknown,
+  draftIntakeForm: TicketIntakeFieldDto[] | null | undefined,
+): boolean {
+  return pending || (!settings && draftIntakeForm == null);
+}
+
 export function PanelFormDialog({ guildId, open, onOpenChange, panel }: PanelFormDialogProps) {
   const [draft, setDraft] = React.useState<Draft>(EMPTY);
   const create = useCreateTicketPanel(guildId);
   const update = useUpdateTicketPanel(guildId);
-  const { data: settings } = useTicketSettings(guildId);
+  const { data: settings, error: settingsError, refetch: refetchSettings } = useTicketSettings(guildId);
   const { toast } = useToast();
   const pending = create.isPending || update.isPending;
 
@@ -208,17 +232,16 @@ export function PanelFormDialog({ guildId, open, onOpenChange, panel }: PanelFor
                 aria-describedby="ticket-panel-ask-questions-help"
                 checked={draft.intakeForm !== null}
                 onCheckedChange={(v) =>
-                  set(
-                    'intakeForm',
-                    v
-                      ? (draft.intakeForm ??
-                          settings?.intakeForm ?? [{ label: '', style: 'short', required: true }])
-                      : null,
-                  )
+                  set('intakeForm', v ? intakeDefaultForToggle(draft.intakeForm, settings) : null)
                 }
-                disabled={pending}
+                disabled={isIntakeSwitchDisabled(pending, settings, draft.intakeForm)}
               />
             </div>
+            {settingsError && !settings ? (
+              <div className="mt-3">
+                <ErrorState error={settingsError} onRetry={() => refetchSettings()} />
+              </div>
+            ) : null}
             {draft.intakeForm !== null ? (
               <div className="mt-3">
                 <IntakeFormBuilder
