@@ -30,7 +30,7 @@ export interface DashboardTabStripProps {
  */
 export function DashboardTabStrip({ guildId }: DashboardTabStripProps) {
   const pathname = usePathname();
-  const { data: plugins } = usePlugins(guildId);
+  const { data: plugins, error: pluginsError, refetch: refetchPlugins } = usePlugins(guildId);
   const activeRef = React.useRef<HTMLAnchorElement>(null);
 
   // Scroll the active tab into view on load so the current section is visible without the
@@ -45,6 +45,18 @@ export function DashboardTabStrip({ guildId }: DashboardTabStripProps) {
       className="sticky top-14 z-20 min-w-0 overflow-hidden border-b border-border bg-card lg:hidden"
     >
       <div className="flex gap-1 overflow-x-auto px-3 py-2">
+        {pluginsError && !plugins ? (
+          <div className="flex shrink-0 items-center gap-2 px-2 text-xs text-muted-foreground">
+            <span role="status">Something went wrong</span>
+            <button
+              type="button"
+              onClick={() => refetchPlugins()}
+              className="rounded border border-border px-1.5 py-0.5 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              Try again
+            </button>
+          </div>
+        ) : null}
         {NAV.map((item) => {
           const href = item.href(guildId);
           const active = isNavItemActive(pathname, href);

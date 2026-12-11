@@ -23,7 +23,7 @@ export interface AppSidebarProps {
  */
 export function AppSidebar({ guildId, mobileOpen, onMobileOpenChange }: AppSidebarProps) {
   const pathname = usePathname();
-  const { data: plugins } = usePlugins(guildId);
+  const { data: plugins, error: pluginsError, refetch: refetchPlugins } = usePlugins(guildId);
   const support = supportServerUrl();
 
   return (
@@ -40,6 +40,18 @@ export function AppSidebar({ guildId, mobileOpen, onMobileOpenChange }: AppSideb
       }
     >
       <SidebarSection>
+        {pluginsError && !plugins ? (
+          <div className="mb-2 flex flex-wrap items-center gap-2 px-2 text-xs text-muted-foreground">
+            <span role="status">Something went wrong</span>
+            <button
+              type="button"
+              onClick={() => refetchPlugins()}
+              className="rounded border border-border px-1.5 py-0.5 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              Try again
+            </button>
+          </div>
+        ) : null}
         {NAV.map((item) => {
           const href = item.href(guildId);
           const active = isNavItemActive(pathname, href);
