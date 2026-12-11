@@ -532,3 +532,123 @@ describe('ticket transcript download', () => {
     await app.close();
   });
 });
+
+describe('tickets: dashboard writes are audited in one transaction', () => {
+  type Call = { model: string; method: string; inTransaction?: boolean };
+  const flow = (calls: Call[], write: string) =>
+    calls
+      .filter((c) => [write, 'auditLog.create'].includes(`${c.model}.${c.method}`))
+      .map((c) => `${c.model}.${c.method}:${c.inTransaction === true}`);
+
+  const cases = [
+    {
+      name: 'panel create',
+      method: 'POST',
+      path: '/tickets/panels',
+      payload: {
+        channelId: '700000000000000001',
+        title: 'Support',
+        description: 'Help',
+        buttonLabel: 'Open',
+        mode: 'CHANNEL',
+      },
+      write: 'ticketPanel.create',
+      status: 201,
+    },
+    {
+      name: 'panel update',
+      method: 'PUT',
+      path: '/tickets/panels/panel_seed',
+      payload: { title: 'New' },
+      write: 'ticketPanel.update',
+      status: 200,
+    },
+    {
+      name: 'panel delete',
+      method: 'DELETE',
+      path: '/tickets/panels/panel_seed',
+      payload: undefined,
+      write: 'ticketPanel.update',
+      status: 204,
+    },
+    {
+      name: 'assign',
+      method: 'POST',
+      path: '/tickets/t1/assign',
+      payload: { assigneeId: OPENER_ID },
+      write: 'ticket.update',
+      status: 200,
+    },
+  ] as const;
+
+  async function setup(extra: PrismaStubOverrides = {}) {
+    const fixture = ticketsFixture();
+    fixture.seedTicket({ id: 't1', number: 1 });
+    const now = new Date();
+    fixture.panels.set('panel_seed', {
+      id: 'panel_seed',
+      guildId: GUILD_ID,
+      channelId: '700000000000000001',
+      messageId: null,
+      title: 'Old',
+      description: 'd',
+      buttonLabel: 'Open',
+      categoryId: null,
+      supportRoleIds: [],
+      mode: 'CHANNEL',
+      intakeForm: null,
+      slaMinutes: null,
+      deletedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const { app, redis, prismaCalls } = await buildTestApp({ ...fixture.overrides, ...extra });
+    const { cookieHeader, session } = await loginAs(app, redis, { userId: USER_ID });
+    await seedUserGuilds(redis, USER_ID, [{ id: GUILD_ID, owner: true, permissions: '8' }]);
+    const headers = {
+      cookie: cookieHeader,
+      origin: 'http://localhost:3000',
+      'x-csrf-token': session.csrfToken,
+    };
+    return { app, fixture, prismaCalls, headers };
+  }
+
+  it.each(cases)('$name writes then audits on the transaction client', async (c) => {
+    const { app, prismaCalls, headers } = await setup();
+    prismaCalls.length = 0;
+    const res = await app.inject({
+      method: c.method,
+      url: `/guilds/${GUILD_ID}${c.path}`,
+      headers,
+      ...(c.payload ? { payload: c.payload } : {}),
+    });
+    expect(res.statusCode).toBe(c.status);
+    expect(flow(prismaCalls as Call[], c.write)).toEqual([`${c.write}:true`, 'auditLog.create:true']);
+    await app.close();
+  });
+
+  // The stub has no rollback emulation, so this shows the failure surfaces and both calls were on `tx`; the actual
+  // rollback of the assignee change is Postgres's job once both statements share the transaction.
+  it('assign answers 500 when the audit write fails, after the update ran on the transaction client', async () => {
+    const { app, prismaCalls, headers } = await setup({
+      auditLog: {
+        create: async () => {
+          throw new Error('audit write failed');
+        },
+      },
+    });
+    prismaCalls.length = 0;
+    const res = await app.inject({
+      method: 'POST',
+      url: `/guilds/${GUILD_ID}/tickets/t1/assign`,
+      headers,
+      payload: { assigneeId: OPENER_ID },
+    });
+    expect(res.statusCode).toBe(500);
+    expect(flow(prismaCalls as Call[], 'ticket.update')).toEqual([
+      'ticket.update:true',
+      'auditLog.create:true',
+    ]);
+    await app.close();
+  });
+});

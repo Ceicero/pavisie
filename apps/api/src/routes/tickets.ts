@@ -94,16 +94,19 @@ export default async function ticketsRoutes(app: ZodFastifyInstance): Promise<vo
       const guildId = request.guildId!;
       const session = request.session!;
       const { intakeForm, ...rest } = request.body;
-      const row = await app.prisma.ticketPanel.create({
-        data: { guildId, ...rest, intakeForm: toNullableJsonInput(intakeForm) },
-      });
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: 'ticket.panel.create',
-        targetType: 'ticket_panel',
-        targetId: row.id,
-        after: { title: row.title },
+      const row = await app.prisma.$transaction(async (tx) => {
+        const created = await tx.ticketPanel.create({
+          data: { guildId, ...rest, intakeForm: toNullableJsonInput(intakeForm) },
+        });
+        await writeDashboardAudit(tx, {
+          guildId,
+          actorId: session.userId,
+          action: 'ticket.panel.create',
+          targetType: 'ticket_panel',
+          targetId: created.id,
+          after: { title: created.title },
+        });
+        return created;
       });
       reply.status(201);
       return toTicketPanelDto(row);
@@ -123,19 +126,22 @@ export default async function ticketsRoutes(app: ZodFastifyInstance): Promise<vo
       if (!existing) throw new NotFoundError('Ticket panel not found.');
 
       const { intakeForm, ...rest } = request.body;
-      const updated = await app.prisma.ticketPanel.update({
-        where: { id: panelId },
-        data: {
-          ...rest,
-          ...(intakeForm !== undefined ? { intakeForm: toNullableJsonInput(intakeForm) } : {}),
-        },
-      });
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: 'ticket.panel.update',
-        targetType: 'ticket_panel',
-        targetId: panelId,
+      const updated = await app.prisma.$transaction(async (tx) => {
+        const row = await tx.ticketPanel.update({
+          where: { id: panelId },
+          data: {
+            ...rest,
+            ...(intakeForm !== undefined ? { intakeForm: toNullableJsonInput(intakeForm) } : {}),
+          },
+        });
+        await writeDashboardAudit(tx, {
+          guildId,
+          actorId: session.userId,
+          action: 'ticket.panel.update',
+          targetType: 'ticket_panel',
+          targetId: panelId,
+        });
+        return row;
       });
       return toTicketPanelDto(updated);
     },
@@ -153,13 +159,15 @@ export default async function ticketsRoutes(app: ZodFastifyInstance): Promise<vo
       });
       if (!existing) throw new NotFoundError('Ticket panel not found.');
 
-      await app.prisma.ticketPanel.update({ where: { id: panelId }, data: { deletedAt: new Date() } });
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: 'ticket.panel.delete',
-        targetType: 'ticket_panel',
-        targetId: panelId,
+      await app.prisma.$transaction(async (tx) => {
+        await tx.ticketPanel.update({ where: { id: panelId }, data: { deletedAt: new Date() } });
+        await writeDashboardAudit(tx, {
+          guildId,
+          actorId: session.userId,
+          action: 'ticket.panel.delete',
+          targetType: 'ticket_panel',
+          targetId: panelId,
+        });
       });
       reply.status(204);
       return null;
@@ -286,17 +294,20 @@ export default async function ticketsRoutes(app: ZodFastifyInstance): Promise<vo
       const existing = await app.prisma.ticket.findFirst({ where: { id: ticketId, guildId } });
       if (!existing) throw new NotFoundError('Ticket not found.');
 
-      const updated = await app.prisma.ticket.update({
-        where: { id: ticketId },
-        data: { assigneeId: request.body.assigneeId },
-      });
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: 'ticket.assign',
-        targetType: 'ticket',
-        targetId: ticketId,
-        after: { assigneeId: updated.assigneeId },
+      const updated = await app.prisma.$transaction(async (tx) => {
+        const row = await tx.ticket.update({
+          where: { id: ticketId },
+          data: { assigneeId: request.body.assigneeId },
+        });
+        await writeDashboardAudit(tx, {
+          guildId,
+          actorId: session.userId,
+          action: 'ticket.assign',
+          targetType: 'ticket',
+          targetId: ticketId,
+          after: { assigneeId: row.assigneeId },
+        });
+        return row;
       });
       return toTicketQueueItemDto(updated);
     },
