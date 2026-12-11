@@ -543,6 +543,87 @@ describe('WORD_FILTER — text normalization', () => {
   });
 });
 
+describe('WORD_FILTER — whole-word compact matching', () => {
+  const rule = (words: string[], overrides: Partial<{ wholeWord: boolean; caseSensitive: boolean }> = {}) =>
+    ({
+      type: 'WORD_FILTER',
+      words,
+      wholeWord: true,
+      caseSensitive: false,
+      ...overrides,
+    }) as AutomodRuleConfig;
+  const run = (config: AutomodRuleConfig, content: string) =>
+    evaluateMessageRule(config, { message: msg({ content }), windowStore: new MemoryWindowStore() });
+
+  it('matches spaced-out single letters that spell the whole term', async () => {
+    const config = rule(['badword']);
+    expect((await run(config, 'b a d w o r d')).matched).toBe(true);
+    expect((await run(config, 'hey b a d w o r d there')).matched).toBe(true);
+  });
+
+  it('matches single letters separated by punctuation that spell the whole term', async () => {
+    const config = rule(['badword']);
+    expect((await run(config, 'b.a.d.w.o.r.d')).matched).toBe(true);
+    expect((await run(config, 'b-a-d-w-o-r-d')).matched).toBe(true);
+  });
+
+  it('matches a spaced-out four-letter term, the minimum length', async () => {
+    expect((await run(rule(['spam']), 's p a m')).matched).toBe(true);
+  });
+
+  it('reports the configured term as evidence and leaves the message text alone', async () => {
+    const message = msg({ content: 'b a d w o r d' });
+    const result = await evaluateMessageRule(rule(['BadWord']), {
+      message,
+      windowStore: new MemoryWindowStore(),
+    });
+    expect(result.matched).toBe(true);
+    expect(result.evidence).toEqual({ matchedWord: 'BadWord' });
+    expect(message.content).toBe('b a d w o r d');
+  });
+
+  it('does not match a three-letter term written as spaced-out letters', async () => {
+    expect((await run(rule(['ass']), 'a s s')).matched).toBe(false);
+    expect((await run(rule(['ass']), 'a.s.s')).matched).toBe(false);
+  });
+
+  it('does not match when an extra letter is joined at the start or end', async () => {
+    const config = rule(['badword']);
+    expect((await run(config, 'x b a d w o r d')).matched).toBe(false);
+    expect((await run(config, 'b a d w o r d x')).matched).toBe(false);
+    expect((await run(config, 'x.b.a.d.w.o.r.d')).matched).toBe(false);
+  });
+
+  it('does not match a plural or other longer form of the term', async () => {
+    const config = rule(['badword']);
+    expect((await run(config, 'b a d w o r d s')).matched).toBe(false);
+    expect((await run(config, 'b.a.d.w.o.r.d.s')).matched).toBe(false);
+    expect((await run(config, 'b a d w o r ds')).matched).toBe(false);
+  });
+
+  it('keeps case-sensitive whole-word rules case-sensitive for spaced-out letters', async () => {
+    const config = rule(['BADWORD'], { caseSensitive: true });
+    expect((await run(config, 'B A D W O R D')).matched).toBe(true);
+    expect((await run(config, 'b a d w o r d')).matched).toBe(false);
+    expect((await run(config, 'B a d w o r d')).matched).toBe(false);
+  });
+
+  it('does not join ordinary words in a whole-word rule', async () => {
+    expect((await run(rule(['hasso']), 'has so much')).matched).toBe(false);
+    expect((await run(rule(['badword']), 'bad word')).matched).toBe(false);
+  });
+
+  it('pins the legacy whole-word boundary behavior next to non-ASCII letters', async () => {
+    const config = rule(['spam']);
+    expect((await run(config, '\u00E9spam')).matched).toBe(true);
+    expect((await run(config, 'spam\u00E9')).matched).toBe(true);
+  });
+
+  it('pins substring matching of a digit-only term inside a longer token', async () => {
+    expect((await run(rule(['420'], { wholeWord: false }), 'x420y')).matched).toBe(true);
+  });
+});
+
 describe('CAPS', () => {
   const config: AutomodRuleConfig = { type: 'CAPS', minLength: 5, maxCapsPercent: 70 };
 

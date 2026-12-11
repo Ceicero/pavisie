@@ -9,6 +9,12 @@ type Config = z.infer<typeof wordFilterConfigSchema>;
 /** A compact form shorter than this is not matched on its own: two letters joined together match far too much. */
 const MIN_COMPACT_NEEDLE_CHARS = 3;
 
+/**
+ * A whole-word rule only matches the compact form for terms at least this long, so short terms keep their
+ * existing behavior.
+ */
+const MIN_COMPACT_WHOLE_WORD_CHARS = 4;
+
 interface CompiledWord {
   /** The word exactly as configured — what a match reports as evidence. */
   word: string;
@@ -20,6 +26,8 @@ interface CompiledWord {
   normalizedNeedle: string | null;
   /** The normalized word with separators dropped, for substring rules only. */
   compactNeedle: string | null;
+  /** The normalized word in compact form, for whole-word rules only; `null` when the term is too short. */
+  compactWholeWordNeedle: string | null;
 }
 
 // Compiled once per config object instead of once per message. A whole-word rule used to build one RegExp per
@@ -47,6 +55,10 @@ function compile(config: Config): CompiledWord[] {
         !config.wholeWord && normalized.compact.length >= MIN_COMPACT_NEEDLE_CHARS
           ? normalized.compact
           : null,
+      compactWholeWordNeedle:
+        config.wholeWord && normalized.compact.length >= MIN_COMPACT_WHOLE_WORD_CHARS
+          ? normalized.compact
+          : null,
     };
   });
   compiledByConfig.set(config, compiled);
@@ -63,6 +75,12 @@ function matchesNormalized(word: CompiledWord, text: NormalizedText, wholeWord: 
       if (text.spaced.includes(word.normalizedNeedle)) return true;
       if (text.squeezed.includes(word.normalizedNeedle)) return true;
     }
+  }
+  if (wholeWord) {
+    // Only a whole space-separated token that equals the term counts, so a longer joined token never matches.
+    return (
+      word.compactWholeWordNeedle !== null && text.compact.split(' ').includes(word.compactWholeWordNeedle)
+    );
   }
   return word.compactNeedle !== null && text.compact.includes(word.compactNeedle);
 }
