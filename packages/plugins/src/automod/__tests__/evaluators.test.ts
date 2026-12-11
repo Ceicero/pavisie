@@ -207,6 +207,49 @@ describe('INVITE_LINKS', () => {
     });
     expect(result.matched).toBe(false);
   });
+
+  it('matches an invite that appears only in an embed', async () => {
+    const result = await evaluateMessageRule(config, {
+      message: msg({ content: 'look at this', embedTexts: ['Join discord.gg/embedcode now'] }),
+      windowStore: new MemoryWindowStore(),
+    });
+    expect(result.matched).toBe(true);
+    expect(result.evidence?.blockedCodes).toBe('embedcode');
+  });
+
+  it('does not match an allowed invite code found in an embed', async () => {
+    const result = await evaluateMessageRule(config, {
+      message: msg({ content: 'x', embedTexts: ['discord.com/invite/allowed123'] }),
+      windowStore: new MemoryWindowStore(),
+    });
+    expect(result.matched).toBe(false);
+  });
+
+  it('counts an invite that appears in both the text and an embed once', async () => {
+    const result = await evaluateMessageRule(config, {
+      message: msg({ content: 'discord.gg/evilcode', embedTexts: ['discord.gg/evilcode'] }),
+      windowStore: new MemoryWindowStore(),
+    });
+    expect(result.matched).toBe(true);
+    expect(result.evidence).toEqual({ blockedCodes: 'evilcode', totalInvitesFound: 1 });
+  });
+
+  it('ignores embed text beyond the cap on the number of embeds', async () => {
+    const embedTexts = [...Array.from({ length: 10 }, () => 'nothing here'), 'discord.gg/lateinvite'];
+    const result = await evaluateMessageRule(config, {
+      message: msg({ content: 'x', embedTexts }),
+      windowStore: new MemoryWindowStore(),
+    });
+    expect(result.matched).toBe(false);
+  });
+
+  it('does not match when there are no embeds and no invites', async () => {
+    const result = await evaluateMessageRule(config, {
+      message: msg({ content: 'plain', embedTexts: [] }),
+      windowStore: new MemoryWindowStore(),
+    });
+    expect(result.matched).toBe(false);
+  });
 });
 
 describe('SCAM_LINKS', () => {
@@ -248,6 +291,80 @@ describe('SCAM_LINKS', () => {
       windowStore: new MemoryWindowStore(),
     });
     expect(result.matched).toBe(true);
+  });
+
+  it('matches a scam domain that appears only in an embed', async () => {
+    const result = await evaluateMessageRule(config, {
+      message: msg({ content: 'cool', embedTexts: ['Title\nhttps://dlscord.com/free'] }),
+      windowStore: new MemoryWindowStore(),
+    });
+    expect(result.matched).toBe(true);
+    expect(result.evidence?.matchedDomain).toBe('dlscord.com');
+  });
+
+  it('matches a bait phrase that appears only in an embed', async () => {
+    const result = await evaluateMessageRule(config, {
+      message: msg({ content: 'check this', embedTexts: ['Get your free nitro today'] }),
+      windowStore: new MemoryWindowStore(),
+    });
+    expect(result.matched).toBe(true);
+  });
+
+  it('does not match an unrelated embed link', async () => {
+    const result = await evaluateMessageRule(config, {
+      message: msg({ content: 'see', embedTexts: ['https://example.com/page'] }),
+      windowStore: new MemoryWindowStore(),
+    });
+    expect(result.matched).toBe(false);
+  });
+
+  it('keeps bait-phrase matching off in embeds when the built-in list is off', async () => {
+    const cfg: AutomodRuleConfig = { type: 'SCAM_LINKS', useBuiltInList: false, blockedDomains: [] };
+    const result = await evaluateMessageRule(cfg, {
+      message: msg({ content: 'x', embedTexts: ['free nitro at https://dlscord.com'] }),
+      windowStore: new MemoryWindowStore(),
+    });
+    expect(result.matched).toBe(false);
+  });
+
+  it('reports a link found in both the text and an embed once', async () => {
+    const result = await evaluateMessageRule(config, {
+      message: msg({ content: 'https://dlscord.com/a', embedTexts: ['https://dlscord.com/a'] }),
+      windowStore: new MemoryWindowStore(),
+    });
+    expect(result.matched).toBe(true);
+    expect(result.evidence?.matchedDomain).toBe('dlscord.com');
+  });
+});
+
+describe('embed text and the other message rules', () => {
+  it('is not read by the word filter, regex filter or caps rule', async () => {
+    const embedTexts = ['BADWORD BADWORD ALL CAPS ALL CAPS ALL CAPS'];
+    const store = new MemoryWindowStore();
+    const word: AutomodRuleConfig = {
+      type: 'WORD_FILTER',
+      words: ['badword'],
+      wholeWord: true,
+      caseSensitive: false,
+    };
+    const regex: AutomodRuleConfig = { type: 'REGEX_FILTER', pattern: 'badword', flags: 'i' };
+    expect(
+      (await evaluateMessageRule(word, { message: msg({ content: 'hi', embedTexts }), windowStore: store }))
+        .matched,
+    ).toBe(false);
+    expect(
+      (await evaluateMessageRule(regex, { message: msg({ content: 'hi', embedTexts }), windowStore: store }))
+        .matched,
+    ).toBe(false);
+  });
+
+  it('can be supplied to testRuleWithText for the link rules', async () => {
+    const cfg: AutomodRuleConfig = { type: 'SCAM_LINKS', useBuiltInList: true, blockedDomains: [] };
+    const result = await testRuleWithText(cfg, 'nothing in the text', {
+      embedTexts: ['https://dlscord.com/x'],
+    });
+    expect(result.matched).toBe(true);
+    expect((await testRuleWithText(cfg, 'nothing in the text')).matched).toBe(false);
   });
 });
 

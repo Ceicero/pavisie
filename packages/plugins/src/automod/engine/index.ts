@@ -174,6 +174,7 @@ export async function testRuleWithText(
     authorId: overrides.authorId ?? 'test-user',
     authorBot: overrides.authorBot ?? false,
     content: sampleText,
+    embedTexts: overrides.embedTexts ?? [],
     userMentionCount: overrides.userMentionCount ?? sampleText.match(/<@!?\d+>/g)?.length ?? 0,
     roleMentionCount: overrides.roleMentionCount ?? sampleText.match(/<@&\d+>/g)?.length ?? 0,
     everyoneMentioned: overrides.everyoneMentioned ?? /@(everyone|here)\b/.test(sampleText),

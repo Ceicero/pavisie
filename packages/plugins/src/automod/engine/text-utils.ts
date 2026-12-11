@@ -26,6 +26,11 @@ export function extractInviteCodes(content: string): string[] {
   return codes;
 }
 
+/** The distinct values of `values`, in order of first appearance. */
+export function uniqueInOrder<T>(values: readonly T[]): T[] {
+  return [...new Set(values)];
+}
+
 /** Escapes regex metacharacters so a literal word/phrase can be safely embedded in a constructed `RegExp`. */
 export function escapeRegExp(input: string): string {
   return input.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
