@@ -50,6 +50,7 @@ points ("… to flag" — they flag _at_ the number or more). The convention is 
 no-op without it (Discord doesn't deliver message text to the bot otherwise).
 
 `WORD_FILTER` normalizes message text (and each listed word) before matching, so look-alike and obfuscated spellings of a listed word still match; the original message text is what gets logged and shown.
+Whole-word rules also match common text variations.
 
 A rule whose required privileged intent isn't enabled shows as **inactive: requires `<intent>`** in
 `/automod rule list`, `/automod rule view`, `/automod status`, and the dashboard, rather than silently failing.
