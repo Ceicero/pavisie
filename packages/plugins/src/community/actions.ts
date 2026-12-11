@@ -5,7 +5,7 @@
 import { randomInt } from 'node:crypto';
 import type { Guild, GuildMember, User } from 'discord.js';
 import type { CommunityEvent, Giveaway, Poll, Reminder, Suggestion } from '@pavisie/database';
-import { redisKey } from '@pavisie/core';
+import { redisKey, resolveLocale } from '@pavisie/core';
 import { fetchMemberSafe, resolveTextChannel, safeDm, type PluginContext } from '../sdk';
 import { openTextChannel, type OpenChannelResult } from './channel-access';
 import { classifyDiscordFailure, type DiscordFailure } from './discord-errors';
@@ -556,8 +556,12 @@ export async function syncSuggestionMessage(ctx: PluginContext, suggestion: Sugg
 
   try {
     const message = await opened.channel.messages.fetch(suggestion.messageId);
+    // The public post follows the server language. With no guild, keep the default locale.
+    const guild = opened.channel.guild;
+    const suggestionT = (key: string, vars?: Record<string, string | number>) =>
+      guild ? ctx.t(key, vars, resolveLocale(guild.preferredLocale)) : ctx.t(key, vars);
     await message.edit({
-      embeds: [buildSuggestionEmbed(suggestion, ctx.t)],
+      embeds: [buildSuggestionEmbed(suggestion, suggestionT)],
       components: buildSuggestionComponents(suggestion.id),
     });
   } catch (err) {

@@ -9,21 +9,52 @@ import en from '../locales/en.json';
 /** Real catalog: English plus a test-only server locale and a distinct invoking-user locale. */
 const communityT = registerPluginLocales('community', {
   en,
-  fr: { suggestions: { embedTitle: 'Proposition #{number}' } },
-  xx: { suggestions: { embedTitle: 'Sugerencia #{number}' } },
+  fr: {
+    suggestions: { embedTitle: 'Proposition #{number}' },
+    suggest: { submitted: 'Proposition #{number} envoyée dans {channel}. Merci !' },
+  },
+  xx: {
+    suggestions: {
+      embedTitle: 'Sugerencia #{number}',
+      embedAuthor: 'Autor',
+      embedStatus: 'Estado',
+      embedVotesName: 'Votos',
+      statusPending: '🕗 Pendiente',
+      statusApproved: '✅ Aprobada',
+      statusDenied: '❌ Denegada',
+      statusImplemented: '🚀 Implementada',
+      statusConsidering: '🤔 En estudio',
+    },
+  },
 });
 
 /** Bound the way the command router binds `c.t`: the invoking user's locale, with no locale override. */
 const userT: CommandContext['t'] = (key, vars) => communityT(key, vars, 'fr');
 
+interface PostedEmbed {
+  data: {
+    title?: string | null;
+    description?: string | null;
+    fields?: { name: string; value: string }[];
+  };
+}
+
+const USER_REPLY = '✅ Proposition #12 envoyée dans <#ch1>. Merci !';
+
 function harness(guildLocale: string) {
   const startThread = vi.fn(async () => ({ id: 'thread-1' }));
+  const send = vi.fn(async (_payload: { embeds: PostedEmbed[] }) => ({
+    id: 'msg-1',
+    thread: null,
+    startThread,
+  }));
+  const reply = vi.fn(async (_payload: { ephemeral?: boolean; embeds: PostedEmbed[] }) => undefined);
   const channel = {
     id: 'ch1',
     type: 0,
     isTextBased: () => true,
     permissionsFor: () => ({ has: () => true }),
-    send: vi.fn(async () => ({ id: 'msg-1', thread: null, startThread })),
+    send,
     messages: { delete: vi.fn(async () => undefined) },
   };
   const guild = {
@@ -67,7 +98,7 @@ function harness(guildLocale: string) {
     options: {
       getString: (name: string) => (name === 'text' ? 'add cats' : null),
     },
-    reply: vi.fn(async () => undefined),
+    reply,
   };
   const c: CommandContext = {
     interaction: interaction as unknown as ChatInputCommandInteraction<'cached'>,
@@ -78,21 +109,35 @@ function harness(guildLocale: string) {
     t: userT,
     config: async <T>() => config as T,
   };
-  return { c, startThread };
+  return { c, startThread, send, reply };
 }
 
 describe('suggestion thread names', () => {
-  it('names the thread from the English catalog when the server locale is en-US', async () => {
-    const { c, startThread } = harness('en-US');
+  it('names the thread and embed from the English catalog when the server locale is en-US', async () => {
+    const { c, startThread, send, reply } = harness('en-US');
     await suggestCommand.execute(c);
     expect(communityT('suggestions.embedTitle', { number: 12 }, 'en')).toBe('Suggestion #12');
     expect(startThread).toHaveBeenCalledWith({ name: 'Suggestion #12', autoArchiveDuration: 1440 });
+
+    const embed = send.mock.calls[0][0].embeds[0];
+    expect(embed.data.title).toBe('Suggestion #12');
+    expect(embed.data.fields?.map((field) => field.name)).toEqual(['Author', 'Status', 'Votes']);
+    expect(embed.data.fields?.map((field) => field.value)).toEqual(['<@user-1>', '🕗 Pending', '👍 0 · 👎 0']);
+    expect(reply.mock.calls[0][0]).toMatchObject({ ephemeral: true });
+    expect(reply.mock.calls[0][0].embeds[0].data.description).toBe(USER_REPLY);
   });
 
-  it('names the thread in the server locale, not the invoking user locale', async () => {
-    const { c, startThread } = harness('xx-ES');
+  it('renders the embed and thread in the server locale, not the invoking user locale', async () => {
+    const { c, startThread, send, reply } = harness('xx-ES');
     await suggestCommand.execute(c);
     expect(userT('suggestions.embedTitle', { number: 12 })).toBe('Proposition #12');
     expect(startThread).toHaveBeenCalledWith({ name: 'Sugerencia #12', autoArchiveDuration: 1440 });
+
+    const embed = send.mock.calls[0][0].embeds[0];
+    expect(embed.data.title).toBe('Sugerencia #12');
+    expect(embed.data.fields?.map((field) => field.name)).toEqual(['Autor', 'Estado', 'Votos']);
+    expect(embed.data.fields?.[1]?.value).toBe('🕗 Pendiente');
+    expect(reply.mock.calls[0][0]).toMatchObject({ ephemeral: true });
+    expect(reply.mock.calls[0][0].embeds[0].data.description).toBe(USER_REPLY);
   });
 });
