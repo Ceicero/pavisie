@@ -327,6 +327,24 @@ describe('SCAM_LINKS', () => {
     expect(result.matched).toBe(false);
   });
 
+  it('lists every matched host, one per line, and keeps the first as the matched domain', async () => {
+    const cfg: AutomodRuleConfig = {
+      type: 'SCAM_LINKS',
+      useBuiltInList: false,
+      blockedDomains: ['one-listed.example', 'two-listed.example'],
+    };
+    const result = await evaluateMessageRule(cfg, {
+      message: msg({
+        content: 'https://ok.example https://one-listed.example/a https://two-listed.example/b',
+        embedTexts: ['https://one-listed.example/c'],
+      }),
+      windowStore: new MemoryWindowStore(),
+    });
+    expect(result.matched).toBe(true);
+    expect(result.evidence?.matchedDomain).toBe('one-listed.example');
+    expect(result.evidence?.matchedDomains).toBe('one-listed.example\ntwo-listed.example');
+  });
+
   it('reports a link found in both the text and an embed once', async () => {
     const result = await evaluateMessageRule(config, {
       message: msg({ content: 'https://dlscord.com/a', embedTexts: ['https://dlscord.com/a'] }),

@@ -245,6 +245,98 @@ describe('handleMessage — embeds', () => {
   });
 });
 
+describe('handleMessage — trusted domains with several linked hosts', () => {
+  const scamRule = (id: string, trusted: string[]) => {
+    const rule = fakeRule({
+      id,
+      config: {
+        type: 'SCAM_LINKS',
+        useBuiltInList: false,
+        blockedDomains: ['trusted-listed.example', 'untrusted-listed.example'],
+      },
+    });
+    (rule as unknown as { trustedDomains: string[] }).trustedDomains = trusted;
+    return rule;
+  };
+  const TRUSTED = ['trusted-listed.example'];
+
+  it('acts when a trusted host comes first and an untrusted listed host follows', async () => {
+    const { ctx, created } = contextFor([scamRule('hosts-rule-1', TRUSTED)]);
+    await handleMessage(
+      ctx,
+      fakeMessage('hosts-m1', 'https://trusted-listed.example/a then https://untrusted-listed.example/b')
+        .message,
+    );
+    expect(created).toHaveLength(1);
+  });
+
+  it('acts when an untrusted listed host comes first and a trusted host follows', async () => {
+    const { ctx, created } = contextFor([scamRule('hosts-rule-2', TRUSTED)]);
+    await handleMessage(
+      ctx,
+      fakeMessage('hosts-m2', 'https://untrusted-listed.example/b then https://trusted-listed.example/a')
+        .message,
+    );
+    expect(created).toHaveLength(1);
+  });
+
+  it('does not act when every matched host is trusted, including a subdomain of a trusted domain', async () => {
+    const { ctx, created } = contextFor([scamRule('hosts-rule-3', TRUSTED)]);
+    await handleMessage(
+      ctx,
+      fakeMessage('hosts-m3', 'https://trusted-listed.example/a and https://www.trusted-listed.example/b')
+        .message,
+    );
+    expect(created).toHaveLength(0);
+  });
+
+  it('does not act when the only matched host is trusted', async () => {
+    const { ctx, created } = contextFor([scamRule('hosts-rule-4', TRUSTED)]);
+    await handleMessage(ctx, fakeMessage('hosts-m4', 'https://trusted-listed.example/a').message);
+    expect(created).toHaveLength(0);
+  });
+
+  it('acts when the trusted host is in the text and the untrusted listed host is in an embed', async () => {
+    const { ctx, created } = contextFor([scamRule('hosts-rule-5', TRUSTED)]);
+    await handleMessage(
+      ctx,
+      fakeMessage('hosts-m5', 'https://trusted-listed.example/a', [
+        { url: 'https://untrusted-listed.example/b' },
+      ]).message,
+    );
+    expect(created).toHaveLength(1);
+  });
+
+  it('acts when an untrusted listed host is in an embed and a trusted one is in another embed', async () => {
+    const { ctx, created } = contextFor([scamRule('hosts-rule-6', TRUSTED)]);
+    await handleMessage(
+      ctx,
+      fakeMessage('hosts-m6', 'look', [
+        { url: 'https://trusted-listed.example/a' },
+        { description: 'https://untrusted-listed.example/b' },
+      ]).message,
+    );
+    expect(created).toHaveLength(1);
+  });
+
+  it('still skips the rule when the matched host is trusted and a bait phrase is also present', async () => {
+    const rule = fakeRule({
+      id: 'hosts-rule-7',
+      config: { type: 'SCAM_LINKS', useBuiltInList: true, blockedDomains: ['trusted-listed.example'] },
+    });
+    (rule as unknown as { trustedDomains: string[] }).trustedDomains = TRUSTED;
+    const { ctx, created } = contextFor([rule]);
+    await handleMessage(ctx, fakeMessage('hosts-m7', 'free nitro https://trusted-listed.example/a').message);
+    expect(created).toHaveLength(0);
+  });
+
+  it('acts on every listed host when none is trusted', async () => {
+    const { ctx, created } = contextFor([scamRule('hosts-rule-8', [])]);
+    await handleMessage(ctx, fakeMessage('hosts-m8', 'https://trusted-listed.example/a').message);
+    expect(created).toHaveLength(1);
+  });
+});
+
 describe('handleMessage — dry-run precedence', () => {
   // The live hub deliberately runs with guild-wide dry-run on; this pins that nothing can enforce past it.
   it('keeps a rule inert while guild-wide dry-run is on, even with the rule flag cleared', async () => {

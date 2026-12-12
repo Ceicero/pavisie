@@ -643,12 +643,31 @@ export async function handleMessage(
     }
 
     const windowStore = scopedWindowStore(windowStoreBase, rule.id);
-    const result = await evaluateMessageRule(effectiveConfig, { message: normalized, windowStore });
-    if (!result.matched) continue;
+    const evaluated = await evaluateMessageRule(effectiveConfig, { message: normalized, windowStore });
+    if (!evaluated.matched) continue;
 
+    // A link rule can match several hosts. A trusted host is skipped, but the rule still applies if any other
+    // matched host is not trusted, and the alert names that host.
+    let result = evaluated;
     const matchedDomain =
-      typeof result.evidence?.matchedDomain === 'string' ? result.evidence.matchedDomain : null;
-    if (matchedDomain && isTrustedDomain(matchedDomain, rule.trustedDomains)) continue;
+      typeof evaluated.evidence?.matchedDomain === 'string' ? evaluated.evidence.matchedDomain : null;
+    const matchedDomains =
+      typeof evaluated.evidence?.matchedDomains === 'string' && evaluated.evidence.matchedDomains.length > 0
+        ? evaluated.evidence.matchedDomains.split('\n')
+        : matchedDomain
+          ? [matchedDomain]
+          : [];
+    if (matchedDomains.length > 0) {
+      const untrusted = matchedDomains.find((domain) => !isTrustedDomain(domain, rule.trustedDomains));
+      if (untrusted === undefined) continue;
+      if (untrusted !== matchedDomain) {
+        result = {
+          ...evaluated,
+          reason: `Message links to a known scam/phishing domain (${untrusted}).`,
+          evidence: { ...evaluated.evidence, matchedDomain: untrusted },
+        };
+      }
+    }
 
     // Claimed before anything else this rule could spend on the message, so a repeat delivery can't punish twice
     // (see `claimMatch`). Ahead of the cooldown on purpose: `cooldowns.take` *arms* the cooldown, so claiming
