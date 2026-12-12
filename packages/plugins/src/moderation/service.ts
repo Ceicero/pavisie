@@ -81,8 +81,9 @@ return 0
 // 30s (as the warn-escalation and enforcer decide locks) covers a DM, two Discord calls and a DB write with room for a
 // rate-limit wait. A holder slower than that can lose it: release is compare-and-delete, so it never removes the next
 // holder's lease, and the temp-ban expiry calls `lease.renew()` right before it unbans, so it never lifts a ban on a
-// lease it no longer holds. The ban side does not renew: a ban() that outlives the TTL between its Discord ban and its
-// case write (e.g. a long rate-limit wait) can still have that ban lifted by an expiry that takes the lapsed lease.
+// lease it no longer holds. `ban()` renews after its Discord ban too: if its lease lapsed during the DM or the ban call
+// (e.g. a long rate-limit wait), an expiry may have taken it and lifted the new ban, so it takes the lease again and
+// re-applies the ban before writing the case (see `reapplyBanAfterLostLease`).
 const BAN_LEASE_TTL_MS = 30_000;
 /** Extends the lease only if `ARGV[1]` (the caller's owner token) still holds it. Returns 1 if renewed, else 0. */
 const RENEW_LEASE_SCRIPT = `
@@ -95,6 +96,8 @@ const BAN_LEASE_RETRY_MS = 100;
 
 /** Handed to the `withBanLease` callback. */
 export interface BanLease {
+  /** False when `failOpen` ran the callback without a lease (Redis errored), so `renew()` says nothing. */
+  readonly held: boolean;
   /**
    * Confirms this caller still holds the lease (owner token unchanged) and, if so, resets its TTL. Resolves `false`
    * when the lease has expired or another holder now has it. Rejects if Redis errors. When `failOpen` ran the callback
@@ -881,7 +884,7 @@ export class ModerationServiceImpl implements ModerationService {
     const row = await this.withBanLease(
       input.guildId,
       input.targetId,
-      async () => {
+      async (lease) => {
         if (user && input.dmUser !== false && (await this.dmAllowed(input.guildId))) {
           const hintedCaseNumber = await nextCaseNumber(this.ctx.prisma, input.guildId);
           dmSent = await this.sendCaseDmToUser(
@@ -896,17 +899,21 @@ export class ModerationServiceImpl implements ModerationService {
           deleteMessageSeconds: input.deleteMessageSeconds ?? 0,
         });
 
-        return this.recordAppliedAction({
-          guildId: input.guildId,
-          type: 'BAN',
-          targetId: input.targetId,
-          moderatorId: input.moderatorId,
-          reason: input.reason,
-          evidenceUrls: input.evidenceUrls,
-          durationMs: input.durationMs,
-          source: input.source,
-          dmUser: false,
-        });
+        const record = () =>
+          this.recordAppliedAction({
+            guildId: input.guildId,
+            type: 'BAN',
+            targetId: input.targetId,
+            moderatorId: input.moderatorId,
+            reason: input.reason,
+            evidenceUrls: input.evidenceUrls,
+            durationMs: input.durationMs,
+            source: input.source,
+            dmUser: false,
+          });
+
+        if (await this.banLeaseStillHeld(lease, input.guildId, input.targetId)) return record();
+        return this.reapplyBanAfterLostLease(guild, input, record);
       },
       { waitMs: BAN_LEASE_WAIT_MS, failOpen: true },
     );
@@ -916,6 +923,67 @@ export class ModerationServiceImpl implements ModerationService {
     }
 
     return dmSent ? this.markDmSent(row) : row;
+  }
+
+  /**
+   * After `ban()`'s Discord ban: true if its lease is still held (TTL reset for the case write), or if there is no
+   * lease to check (fail-open) or Redis errored on the renew, both of which keep `ban()`'s fail-open policy.
+   */
+  private async banLeaseStillHeld(lease: BanLease, guildId: string, targetId: string): Promise<boolean> {
+    if (!lease.held) return true;
+    try {
+      return await lease.renew();
+    } catch (err) {
+      this.ctx.logger.warn(
+        { err: String(err), guildId, targetId },
+        'moderation: could not renew the ban lease after the Discord ban; recording the case anyway',
+      );
+      return true;
+    }
+  }
+
+  /**
+   * `ban()` lost its lease between taking it and recording the case, so a temp-ban expiry may have taken it, found no
+   * newer BAN case and lifted the ban just applied. Take the lease again (waiting for an in-flight expiry), re-apply
+   * the ban without deleting messages a second time, and record the case under it. The Discord ban already happened,
+   * so every failure here still records the case and logs for a moderator to check. A `/mod unban` that landed in the
+   * lapse window never takes the lease, so this re-apply undoes it; that is accepted over losing a fresh ban.
+   */
+  private async reapplyBanAfterLostLease(
+    guild: Guild,
+    input: BanInput,
+    record: () => Promise<ModerationCase>,
+  ): Promise<ModerationCase> {
+    const meta = { guildId: input.guildId, targetId: input.targetId };
+    this.ctx.logger.warn(
+      meta,
+      'moderation: ban lease lapsed before the case was recorded; re-applying the ban',
+    );
+    try {
+      return await this.withBanLease(
+        input.guildId,
+        input.targetId,
+        async () => {
+          try {
+            await guild.bans.create(input.targetId, { reason: input.reason, deleteMessageSeconds: 0 });
+          } catch (err) {
+            this.ctx.logger.error(
+              { ...meta, err: String(err) },
+              'moderation: could not re-apply a ban after its lease lapsed; check the member is still banned',
+            );
+          }
+          return record();
+        },
+        { waitMs: BAN_LEASE_WAIT_MS, failOpen: true },
+      );
+    } catch (err) {
+      if (!(err instanceof AppError && err.code === 'ban_lease_busy')) throw err;
+      this.ctx.logger.error(
+        meta,
+        'moderation: ban lease still busy after it lapsed; recording the case, check the member is still banned',
+      );
+      return record();
+    }
   }
 
   /**
@@ -944,7 +1012,7 @@ export class ModerationServiceImpl implements ModerationService {
           { err: String(err), guildId, userId },
           'moderation: ban lease unavailable; continuing without it',
         );
-        return fn({ renew: async () => false });
+        return fn({ held: false, renew: async () => false });
       }
       if (acquired === 'OK') break;
       if (Date.now() >= deadline) {
@@ -957,6 +1025,7 @@ export class ModerationServiceImpl implements ModerationService {
       await new Promise((resolve) => setTimeout(resolve, BAN_LEASE_RETRY_MS));
     }
     const lease: BanLease = {
+      held: true,
       renew: async () =>
         (await this.ctx.redis.eval(RENEW_LEASE_SCRIPT, 1, key, token, String(BAN_LEASE_TTL_MS))) === 1,
     };

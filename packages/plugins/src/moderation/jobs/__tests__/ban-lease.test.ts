@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Job } from 'bullmq';
 import { redisKey } from '@pavisie/core';
 import { createTestContext } from '../../../sdk/testing';
@@ -39,7 +39,8 @@ function fakeJob(caseId: string): Job<{ caseId: string }> {
  */
 function buildWorld(
   hooks: {
-    onCreate?: () => Promise<void>;
+    /** Runs after the ban is applied; `callIndex` is 0 for the first `bans.create`. May throw to fail that call. */
+    onCreate?: (callIndex: number) => Promise<void>;
     onRemove?: () => void | Promise<void>;
     onFindFirst?: () => Promise<void>;
   } = {},
@@ -63,6 +64,7 @@ function buildWorld(
   const banned = new Set<string>([TARGET_ID]);
   const removeCalls: string[] = [];
   const createCalls: string[] = [];
+  const createOptions: Array<{ reason?: string; deleteMessageSeconds?: number }> = [];
   let nextId = 1;
 
   const matches = (row: CaseRow, where: any): boolean =>
@@ -117,10 +119,12 @@ function buildWorld(
     id: GUILD_ID,
     name: 'Guild',
     bans: {
-      create: async (id: string) => {
+      create: async (id: string, options: { reason?: string; deleteMessageSeconds?: number } = {}) => {
+        const callIndex = createCalls.length;
         createCalls.push(id);
+        createOptions.push(options);
         banned.add(id);
-        await hooks.onCreate?.();
+        await hooks.onCreate?.(callIndex);
       },
       remove: async (id: string) => {
         removeCalls.push(id);
@@ -145,7 +149,7 @@ function buildWorld(
       source: 'BOT',
       dmUser: false,
     });
-  return { ctx, service, cases, banned, removeCalls, createCalls, permanentBan };
+  return { ctx, service, cases, banned, removeCalls, createCalls, createOptions, permanentBan };
 }
 
 beforeEach(async () => {
@@ -347,5 +351,113 @@ describe('expireJob — manual unban, re-ban, then the old expire job fires', ()
     expect(world.removeCalls).toHaveLength(1);
     expect(world.banned.has(TARGET_ID)).toBe(true);
     expect(world.cases.filter((c) => c.type === 'BAN' && !c.expiredAt)).toHaveLength(1);
+  });
+});
+
+describe('ban lease — ban() renews its lease before recording the case', () => {
+  const activeNewBans = (world: ReturnType<typeof buildWorld>) =>
+    world.cases.filter((c) => c.id !== OLD_CASE_ID && c.type === 'BAN' && !c.expiredAt);
+
+  it('records a single ban when the lease is still held, and releases it', async () => {
+    const world = buildWorld();
+    const row = await world.permanentBan();
+
+    expect(row.type).toBe('BAN');
+    expect(world.createCalls).toEqual([TARGET_ID]);
+    expect(activeNewBans(world)).toHaveLength(1);
+    expect(await world.ctx.redis.get(LEASE_KEY)).toBeNull();
+  });
+
+  it('re-applies the ban when the lease lapsed and an expiry lifted it in the gap', async () => {
+    const world: ReturnType<typeof buildWorld> = buildWorld({
+      onCreate: async (callIndex) => {
+        if (callIndex !== 0) return;
+        // The lease TTL ran out during the ban call; the expiry takes it, sees no newer case, and unbans.
+        await world.ctx.redis.del(LEASE_KEY);
+        await expireJob.processor(world.ctx, fakeJob(OLD_CASE_ID));
+      },
+    });
+
+    const row = await world.permanentBan();
+
+    expect(row.type).toBe('BAN');
+    expect(world.removeCalls).toEqual([TARGET_ID]);
+    expect(world.createCalls).toEqual([TARGET_ID, TARGET_ID]);
+    expect(world.createOptions[1]?.deleteMessageSeconds).toBe(0);
+    expect(world.banned.has(TARGET_ID)).toBe(true);
+    expect(activeNewBans(world)).toHaveLength(1);
+    expect(await world.ctx.redis.get(LEASE_KEY)).toBeNull();
+  });
+
+  it('re-applies and records once when the lease lapsed but nobody else took it', async () => {
+    const world: ReturnType<typeof buildWorld> = buildWorld({
+      onCreate: async (callIndex) => {
+        if (callIndex === 0) await world.ctx.redis.del(LEASE_KEY);
+      },
+    });
+
+    await world.permanentBan();
+
+    expect(world.createCalls).toHaveLength(2);
+    expect(world.createOptions[1]?.deleteMessageSeconds).toBe(0);
+    expect(world.banned.has(TARGET_ID)).toBe(true);
+    expect(activeNewBans(world)).toHaveLength(1);
+    expect(await world.ctx.redis.get(LEASE_KEY)).toBeNull();
+  });
+
+  it('records the case and logs an error when the lease stays busy, leaving the other holder alone', async () => {
+    const world: ReturnType<typeof buildWorld> = buildWorld({
+      onCreate: async (callIndex) => {
+        if (callIndex !== 0) return;
+        await world.ctx.redis.del(LEASE_KEY);
+        await world.ctx.redis.set(LEASE_KEY, 'other-holder', 'PX', 60_000);
+      },
+    });
+    const errorSpy = vi.spyOn(world.ctx.logger, 'error');
+
+    const row = await world.permanentBan();
+
+    expect(row.type).toBe('BAN');
+    expect(world.createCalls).toHaveLength(1);
+    expect(activeNewBans(world)).toHaveLength(1);
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(await world.ctx.redis.get(LEASE_KEY)).toBe('other-holder');
+    expect(await world.ctx.redis.pttl(LEASE_KEY)).toBeGreaterThan(30_000);
+  }, 15_000);
+
+  it('still records the case and logs an error when the re-apply fails', async () => {
+    const world: ReturnType<typeof buildWorld> = buildWorld({
+      onCreate: async (callIndex) => {
+        if (callIndex === 0) await world.ctx.redis.del(LEASE_KEY);
+        else throw new Error('discord down');
+      },
+    });
+    const errorSpy = vi.spyOn(world.ctx.logger, 'error');
+
+    const row = await world.permanentBan();
+
+    expect(row.type).toBe('BAN');
+    expect(world.createCalls).toHaveLength(2);
+    expect(activeNewBans(world)).toHaveLength(1);
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(await world.ctx.redis.get(LEASE_KEY)).toBeNull();
+  });
+
+  it('records the case without re-applying when the renew call errors', async () => {
+    const world = buildWorld();
+    const realEval = world.ctx.redis.eval.bind(world.ctx.redis) as (...args: unknown[]) => Promise<unknown>;
+    vi.spyOn(world.ctx.redis, 'eval').mockImplementation(((...args: unknown[]) =>
+      typeof args[0] === 'string' && args[0].includes('PEXPIRE')
+        ? Promise.reject(new Error('redis down'))
+        : realEval(...args)) as never);
+    const warnSpy = vi.spyOn(world.ctx.logger, 'warn');
+
+    const row = await world.permanentBan();
+
+    expect(row.type).toBe('BAN');
+    expect(world.createCalls).toHaveLength(1);
+    expect(activeNewBans(world)).toHaveLength(1);
+    expect(warnSpy).toHaveBeenCalled();
+    expect(await world.ctx.redis.get(LEASE_KEY)).toBeNull();
   });
 });
