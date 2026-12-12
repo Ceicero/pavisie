@@ -13,16 +13,24 @@ export const evaluateScamLinks: MessageEvaluator<Config> = async ({ message }, c
     : config.blockedDomains;
 
   if (domainList.length > 0) {
-    const hostnames = extractAllHostnames(message);
-    for (const hostname of hostnames) {
-      const hit = domainList.find((domain) => hostnameMatchesDomain(hostname, domain));
-      if (hit) {
-        return {
-          matched: true,
-          reason: `Message links to a known scam/phishing domain (${hostname}).`,
-          evidence: { matchedDomain: hostname, listedAs: hit },
-        };
-      }
+    // Every listed host is collected, not just the first: the caller decides which of them are trusted, and one
+    // trusted host must not hide another that is not. `matchedDomain` stays the first, as before.
+    const hits: { hostname: string; listedAs: string }[] = [];
+    for (const hostname of extractAllHostnames(message)) {
+      const listedAs = domainList.find((domain) => hostnameMatchesDomain(hostname, domain));
+      if (listedAs) hits.push({ hostname, listedAs });
+    }
+    const first = hits[0];
+    if (first) {
+      return {
+        matched: true,
+        reason: `Message links to a known scam/phishing domain (${first.hostname}).`,
+        evidence: {
+          matchedDomain: first.hostname,
+          listedAs: first.listedAs,
+          matchedDomains: hits.map((hit) => hit.hostname).join('\n'),
+        },
+      };
     }
   }
 
