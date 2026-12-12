@@ -748,6 +748,43 @@ describe('WORD_FILTER — whole-word compact matching', () => {
     expect((await run(rule(['badword']), 'bad word')).matched).toBe(false);
   });
 
+  it('matches the whole term when punctuation is attached to the edges of its tokens', async () => {
+    const config = rule(['badword']);
+    expect((await run(config, 'b-a-d-w-o-r-d!')).matched).toBe(true);
+    expect((await run(config, 'b.a.d.w.o.r.d.')).matched).toBe(true);
+    expect((await run(config, '(b.a.d.w.o.r.d)')).matched).toBe(true);
+    expect((await run(config, 'b a d w o r d?')).matched).toBe(true);
+    expect((await run(config, '"b a d w o r d"')).matched).toBe(true);
+    expect((await run(config, 'well, b a d w o r d.')).matched).toBe(true);
+  });
+
+  it('matches in a substring rule when punctuation follows the letters', async () => {
+    expect((await run(rule(['badword'], { wholeWord: false }), 'b a d w o r d!')).matched).toBe(true);
+  });
+
+  it('still matches the plain term followed by punctuation', async () => {
+    expect((await run(rule(['badword']), 'badword!')).matched).toBe(true);
+  });
+
+  it('does not match a three-letter term or a longer form once edge punctuation is ignored', async () => {
+    expect((await run(rule(['ass']), 'a s s!')).matched).toBe(false);
+    expect((await run(rule(['badword']), 'b a d w o r d s!')).matched).toBe(false);
+    expect((await run(rule(['badword']), 'x b a d w o r d!')).matched).toBe(false);
+    expect((await run(rule(['badword']), 'b a d w o r d x.')).matched).toBe(false);
+  });
+
+  it('does not match on punctuation alone, or when words are only separated by punctuation', async () => {
+    expect((await run(rule(['badword']), '!!! ??? ...')).matched).toBe(false);
+    expect((await run(rule(['hasso']), 'has. so!')).matched).toBe(false);
+    expect((await run(rule(['badword']), 'bad, word!')).matched).toBe(false);
+  });
+
+  it('keeps case-sensitive rules case-sensitive when punctuation is ignored', async () => {
+    const config = rule(['BADWORD'], { caseSensitive: true });
+    expect((await run(config, 'B A D W O R D!')).matched).toBe(true);
+    expect((await run(config, 'b a d w o r d!')).matched).toBe(false);
+  });
+
   it('pins the legacy whole-word boundary behavior next to non-ASCII letters', async () => {
     const config = rule(['spam']);
     expect((await run(config, '\u00E9spam')).matched).toBe(true);
