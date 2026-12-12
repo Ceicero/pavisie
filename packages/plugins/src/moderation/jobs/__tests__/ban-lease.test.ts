@@ -389,6 +389,56 @@ describe('ban lease — ban() renews its lease before recording the case', () =>
     expect(await world.ctx.redis.get(LEASE_KEY)).toBeNull();
   });
 
+  it('waits for an in-flight expiry that took the lapsed lease, then re-applies the ban it lifted', async () => {
+    const order: string[] = [];
+    const world: ReturnType<typeof buildWorld> = buildWorld({
+      onCreate: async (callIndex) => {
+        order.push(`create-${callIndex}`);
+        if (callIndex !== 0) return;
+        // The expiry took the lapsed lease and is still mid-lift when ban() finishes its Discord call.
+        await world.ctx.redis.del(LEASE_KEY);
+        await world.ctx.redis.set(LEASE_KEY, 'expiry', 'PX', 15_000);
+        setTimeout(() => {
+          order.push('expiry-unban');
+          world.banned.delete(TARGET_ID);
+          void world.ctx.redis.del(LEASE_KEY);
+        }, 300);
+      },
+    });
+
+    await world.permanentBan();
+
+    expect(order).toEqual(['create-0', 'expiry-unban', 'create-1']);
+    expect(world.banned.has(TARGET_ID)).toBe(true);
+    expect(activeNewBans(world)).toHaveLength(1);
+    expect(await world.ctx.redis.get(LEASE_KEY)).toBeNull();
+  });
+
+  it('keeps the temp-ban duration and schedules its expiry after a re-apply', async () => {
+    const world: ReturnType<typeof buildWorld> = buildWorld({
+      onCreate: async (callIndex) => {
+        if (callIndex === 0) await world.ctx.redis.del(LEASE_KEY);
+      },
+    });
+    const added: unknown[] = [];
+    (world.ctx as any).queue = () => ({ add: async (...args: unknown[]) => void added.push(args) });
+
+    const row = await world.service.ban({
+      guildId: GUILD_ID,
+      targetId: TARGET_ID,
+      moderatorId: 'mod-2',
+      source: 'BOT',
+      dmUser: false,
+      durationMs: 60_000,
+      deleteMessageSeconds: 3600,
+    });
+
+    expect(world.createOptions.map((o) => o.deleteMessageSeconds)).toEqual([3600, 0]);
+    expect(row.durationMs).toBe(60_000);
+    expect(added).toHaveLength(1);
+    expect(activeNewBans(world)).toHaveLength(1);
+  });
+
   it('re-applies and records once when the lease lapsed but nobody else took it', async () => {
     const world: ReturnType<typeof buildWorld> = buildWorld({
       onCreate: async (callIndex) => {
