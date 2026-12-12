@@ -15,7 +15,7 @@ export interface NormalizedText {
   spaced: string;
   /** Same as `spaced`, but runs of 3+ identical characters are shortened to 1 (catches stretched words). */
   squeezed: string;
-  /** `squeezed` with separators dropped inside words and spaced-out single letters joined. Never joins ordinary words. */
+  /** `squeezed` with separators dropped inside words, punctuation trimmed from token edges and spaced-out single letters joined. Never joins ordinary words. */
   compact: string;
 }
 
@@ -31,6 +31,7 @@ const INVISIBLE_FILLERS = /\u034F|\u115F|\u1160|\u17B4|\u17B5|\u3164|\uFFA0/gu;
 const WHITESPACE_RUN = /\s+/gu;
 const HAS_LETTER = /\p{L}/u;
 const IS_ALNUM = /^[\p{L}\p{N}]$/u;
+const IS_EDGE_PUNCTUATION = /^[\p{P}\p{S}]$/u;
 const IS_WORD_CHAR = /^[\p{L}\p{N}\p{M}_]$/u;
 
 // Lookalike Cyrillic and Greek letters, mapped to the Latin letter they imitate. Deliberately small: the aim is
@@ -177,6 +178,24 @@ function dropInnerSeparators(text: string): string {
   return out.join('');
 }
 
+/**
+ * Drops punctuation and symbols from the start and end of every space-separated token, and tokens that are
+ * nothing but punctuation. Separators inside a token are handled by `dropInnerSeparators`. One manual pass per
+ * token, no regular expression over the text, so it stays linear.
+ */
+function trimTokenEdges(text: string): string {
+  const out: string[] = [];
+  for (const token of text.split(' ')) {
+    const chars = Array.from(token);
+    let start = 0;
+    let end = chars.length;
+    while (start < end && IS_EDGE_PUNCTUATION.test(chars[start] as string)) start += 1;
+    while (end > start && IS_EDGE_PUNCTUATION.test(chars[end - 1] as string)) end -= 1;
+    if (end > start) out.push(chars.slice(start, end).join(''));
+  }
+  return out.join(' ');
+}
+
 function isSingleLetter(token: string): boolean {
   return Array.from(token).length === 1 && HAS_LETTER.test(token);
 }
@@ -219,7 +238,7 @@ export function normalizeForMatch(input: string, options: NormalizeOptions = {})
 
   const spaced = collapseRuns(text, 2);
   const squeezed = collapseRuns(text, 1);
-  const compact = joinSpacedLetters(dropInnerSeparators(squeezed));
+  const compact = joinSpacedLetters(trimTokenEdges(dropInnerSeparators(squeezed)));
   return { spaced, squeezed, compact };
 }
 

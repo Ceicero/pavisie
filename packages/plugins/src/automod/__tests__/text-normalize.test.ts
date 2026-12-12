@@ -60,11 +60,39 @@ describe('normalizeForMatch', () => {
     expect(normalizeForMatch('s p a m').spaced).toBe('s p a m');
   });
 
+  it('trims punctuation and symbols from the edges of tokens in the compact form only', () => {
+    expect(normalizeForMatch('b.a.d.w.o.r.d.').compact).toBe('badword');
+    expect(normalizeForMatch('(b.a.d.w.o.r.d)').compact).toBe('badword');
+    expect(normalizeForMatch('b a d w o r d?').compact).toBe('badword');
+    expect(normalizeForMatch('"b a d w o r d"').compact).toBe('badword');
+    expect(normalizeForMatch('!b a d w o r d').compact).toBe('badword');
+    expect(normalizeForMatch('hello, world!').compact).toBe('hello world');
+    // The other two forms keep the text as written.
+    expect(normalizeForMatch('hello, world!').spaced).toBe('hello, world!');
+    expect(normalizeForMatch('hello, world!').squeezed).toBe('hello, world!');
+  });
+
+  it('drops tokens that are only punctuation and keeps punctuation inside a token', () => {
+    expect(normalizeForMatch('a ... b').compact).toBe('a b');
+    expect(normalizeForMatch('!!! ???').compact).toBe('');
+    expect(normalizeForMatch('wait...what').compact).toBe('waitwhat');
+    expect(normalizeForMatch('2026-12-11').compact).toBe('20261211');
+    expect(normalizeForMatch('hello!').compact).toBe('hello');
+  });
+
+  it('trims edges on a long run of punctuation without slowing down', () => {
+    const start = Date.now();
+    const hostile = `${'!'.repeat(3000)}a${'?'.repeat(3000)} ${'.'.repeat(3000)}`;
+    normalizeForMatch(hostile);
+    normalizeForMatch(`${'a '.repeat(1500)}${'!'.repeat(1000)}`);
+    expect(Date.now() - start).toBeLessThan(500);
+  });
+
   it('never joins ordinary words or short runs of single letters', () => {
     expect(normalizeForMatch('has so').compact).toBe('has so');
     expect(normalizeForMatch('this is a test').compact).toBe('this is a test');
     expect(normalizeForMatch('plan a b').compact).toBe('plan a b');
-    expect(normalizeForMatch('end. Start').compact).toBe('end. start');
+    expect(normalizeForMatch('end. Start').compact).toBe('end start');
     expect(normalizeForMatch('wait...what').compact).toBe('waitwhat');
   });
 
