@@ -11,8 +11,9 @@ Every enabled rule is evaluated (in priority order) against each new message (an
 content-dependent rules) or each new member join. A match can trigger one or more configured actions — warn,
 delete, timeout, quarantine, alert staff, or just log ("ignore") — unless the user/role/channel is exempt, the
 rule is on cooldown for that user, or dry-run is on (guild-wide or per-rule), in which case the match is only
-logged. A message is re-evaluated on edit whenever its text may have changed — Discord also fires `messageUpdate`
-for embed unfurls and pins, and those are filtered out — window-backed rules are skipped on that re-check, and
+logged. A message is re-evaluated on edit whenever its text or its embeds may have changed — so a link preview
+that unfurls after the message is posted is checked when it arrives, while pins and other updates that change
+neither are filtered out — window-backed rules are skipped on that re-check, and
 each rule can only act once per message — so one violation never produces two punishments, two alerts, or two
 review rows. Every match is
 recorded as an `AutomodEvent`, which shows up in `/automod review` and the dashboard's review queue until a
