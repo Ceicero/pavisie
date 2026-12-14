@@ -27,6 +27,27 @@ export interface TicketDetailDrawerProps {
   onOpenChange: (open: boolean) => void;
 }
 
+export type TicketDrawerState = 'error' | 'loading' | 'content';
+
+/**
+ * Which view the drawer body shows. A loaded ticket always wins, so a failed background refetch keeps showing the
+ * cached ticket; an error only matters when there is no ticket, in which case it replaces the loading placeholders
+ * (which would otherwise stay up forever because a failed load leaves `ticket` undefined).
+ */
+export function ticketDrawerState({
+  ticket,
+  isLoading: _isLoading,
+  error,
+}: {
+  ticket: unknown;
+  isLoading: boolean;
+  error: unknown;
+}): TicketDrawerState {
+  if (ticket) return 'content';
+  if (error) return 'error';
+  return 'loading';
+}
+
 export function TicketDetailDrawer({ guildId, ticketId, onOpenChange }: TicketDetailDrawerProps) {
   const { data: ticket, isLoading, error, refetch } = useTicket(guildId, ticketId ?? undefined);
   const assign = useAssignTicket(guildId);
@@ -81,16 +102,18 @@ export function TicketDetailDrawer({ guildId, ticketId, onOpenChange }: TicketDe
     );
   }
 
+  const state = ticketDrawerState({ ticket, isLoading, error });
+
   return (
     <Sheet open={ticketId !== null} onOpenChange={onOpenChange}>
       <SheetContent className="w-full sm:max-w-lg">
-        {!ticket || isLoading ? (
+        {state === 'loading' ? (
           <div className="space-y-4">
             <Skeleton className="h-6 w-40" />
             <Skeleton className="h-24 w-full" />
             <Skeleton className="h-24 w-full" />
           </div>
-        ) : error ? (
+        ) : state === 'error' || !ticket ? (
           <ErrorState error={error} onRetry={() => refetch()} />
         ) : (
           <>
