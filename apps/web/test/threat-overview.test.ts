@@ -6,8 +6,13 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { describe, expect, it } from 'vitest';
 import type { ThreatIncidentDto } from '@pavisie/types';
 import { NAV, isNavItemDisabled } from '../src/components/dashboard/nav';
-import { canOpenCaseDrawer, threatsQueryKeys } from '../src/lib/dashboard/threats-queries';
 import {
+  canOpenCaseDrawer,
+  summarizeThreatIncidents,
+  threatsQueryKeys,
+} from '../src/lib/dashboard/threats-queries';
+import {
+  IncidentSummary,
   LiveIncidentsPanel,
   NO_ACTIVE_THREATS_DESCRIPTION,
   NO_ACTIVE_THREATS_MESSAGE,
@@ -297,5 +302,89 @@ describe('LiveIncidentsPanel states', () => {
     expect(html).not.toContain(NO_ACTIVE_THREATS_DESCRIPTION);
     expect(html).not.toContain('Could not load threats');
     expect(html).not.toContain('aria-label="Loading threats"');
+  });
+});
+
+function incident(
+  kind: ThreatIncidentDto['kind'],
+  status: ThreatIncidentDto['status'],
+  id: string,
+): ThreatIncidentDto {
+  return {
+    id,
+    guildId: GUILD,
+    kind,
+    status,
+    ruleName: 'Rule',
+    dryRun: false,
+    startedAt: '2026-11-13T20:00:00.000Z',
+    lastActivityAt: '2026-11-13T20:04:12.000Z',
+  };
+}
+
+describe('summarizeThreatIncidents', () => {
+  it('counts raid and lockdown incidents and active vs ended', () => {
+    const summary = summarizeThreatIncidents([
+      incident('raid', 'active', 'a'),
+      incident('raid', 'ended', 'b'),
+      incident('lockdown', 'active', 'c'),
+      incident('lockdown', 'ended', 'd'),
+      incident('lockdown', 'ended', 'e'),
+    ]);
+    expect(summary).toEqual({ raid: 2, lockdown: 3, active: 2, ended: 3 });
+  });
+
+  it('returns all zeros for an empty list or missing data', () => {
+    expect(summarizeThreatIncidents([])).toEqual({ raid: 0, lockdown: 0, active: 0, ended: 0 });
+    expect(summarizeThreatIncidents(undefined)).toEqual({ raid: 0, lockdown: 0, active: 0, ended: 0 });
+  });
+
+  it('does not count message burst rows in the raid or lockdown totals, but counts their status', () => {
+    const summary = summarizeThreatIncidents([
+      incident('message_burst', 'active', 'm1'),
+      incident('message_burst', 'ended', 'm2'),
+      incident('raid', 'active', 'r1'),
+    ]);
+    expect(summary.raid).toBe(1);
+    expect(summary.lockdown).toBe(0);
+    expect(summary.active).toBe(2);
+    expect(summary.ended).toBe(1);
+  });
+});
+
+describe('IncidentSummary', () => {
+  it('renders the Raid, Lockdown, Active, and Ended counts above the incident cards', () => {
+    const html = renderPanel((client) => {
+      client.setQueryData(threatsQueryKeys.incidents(GUILD), [
+        incident('raid', 'active', 'a'),
+        incident('raid', 'ended', 'b'),
+        incident('lockdown', 'active', 'c'),
+        incident('message_burst', 'ended', 'd'),
+      ]);
+    });
+    const summaryHtml = renderToStaticMarkup(
+      createElement(IncidentSummary, { summary: { raid: 2, lockdown: 1, active: 2, ended: 2 } }),
+    );
+    expect(summaryHtml).toContain('>Raid<');
+    expect(summaryHtml).toContain('>Lockdown<');
+    expect(summaryHtml).toContain('>Active<');
+    expect(summaryHtml).toContain('>Ended<');
+    expect(html.indexOf('>Active<')).toBeGreaterThan(-1);
+    const firstCard = html.indexOf('>Rule<');
+    expect(firstCard).toBeGreaterThan(-1);
+    expect(html.indexOf('>Active<')).toBeLessThan(firstCard);
+    expect(html).toContain('>Ended<');
+    expect(html).not.toContain(NO_ACTIVE_THREATS_MESSAGE);
+  });
+
+  it('does not render the summary for the empty, loading, or error states', () => {
+    const empty = renderPanel((client) => {
+      client.setQueryData(threatsQueryKeys.incidents(GUILD), []);
+    });
+    expect(empty).not.toContain('>Active<');
+    const loading = renderPanel((client) => {
+      setIncidentsState(client, { status: 'pending', fetchStatus: 'fetching', data: undefined });
+    });
+    expect(loading).not.toContain('>Active<');
   });
 });
