@@ -495,7 +495,7 @@ LLEN  'bull:bot-actions:wait'                 # jobs waiting to run
 
 Queue names are `<pluginId>.<jobName>` for plugin jobs, plus the API's `bot-actions`,
 `integrations.inbound` and `data-requests`. Only use read commands here. `DEL`, `FLUSHALL` or
-`obliterate` would drop scheduled jobs such as temp-ban expiries.
+`Queue.obliterate()` would drop scheduled jobs such as temp-ban expiries.
 
 BullMQ enforces retention only when another job in the same queue completes or fails. Jobs kept from
 before this setting existed are cleared in batches as new jobs finish, not all at once. A queue that
