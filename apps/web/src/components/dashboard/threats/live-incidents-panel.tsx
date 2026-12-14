@@ -13,7 +13,11 @@ import {
   Skeleton,
 } from '@pavisie/ui';
 import { formatDateTime } from '@/lib/dashboard/format';
-import { useThreatIncidents } from '@/lib/dashboard/threats-queries';
+import {
+  summarizeThreatIncidents,
+  useThreatIncidents,
+  type ThreatIncidentSummary,
+} from '@/lib/dashboard/threats-queries';
 import { ErrorState } from '../error-state';
 
 /** Empty-state copy when Raid mode has no active or recent incidents to show. */
@@ -85,6 +89,26 @@ export function IncidentCard({ incident }: { incident: ThreatIncidentDto }) {
   );
 }
 
+/** Counts-only summary shown above the incident cards: Raid, Lockdown, Active, and Ended. */
+export function IncidentSummary({ summary }: { summary: ThreatIncidentSummary }) {
+  const items = [
+    { label: THREAT_KIND_LABEL.raid, value: summary.raid },
+    { label: THREAT_KIND_LABEL.lockdown, value: summary.lockdown },
+    { label: 'Active', value: summary.active },
+    { label: 'Ended', value: summary.ended },
+  ];
+  return (
+    <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      {items.map((item) => (
+        <div key={item.label} className="rounded-md border border-border p-3">
+          <dt className="text-xs text-muted-foreground">{item.label}</dt>
+          <dd className="font-mono text-lg">{item.value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 export function LiveIncidentsPanel({ guildId }: { guildId: string }) {
   const { data, isLoading, error, refetch } = useThreatIncidents(guildId);
 
@@ -110,11 +134,14 @@ export function LiveIncidentsPanel({ guildId }: { guildId: string }) {
           description={NO_ACTIVE_THREATS_DESCRIPTION}
         />
       ) : (
-        <div className="grid gap-3 md:grid-cols-2">
-          {data.map((incident) => (
-            <IncidentCard key={incident.id} incident={incident} />
-          ))}
-        </div>
+        <>
+          <IncidentSummary summary={summarizeThreatIncidents(data)} />
+          <div className="grid gap-3 md:grid-cols-2">
+            {data.map((incident) => (
+              <IncidentCard key={incident.id} incident={incident} />
+            ))}
+          </div>
+        </>
       )}
     </section>
   );
