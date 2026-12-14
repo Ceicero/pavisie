@@ -2,7 +2,13 @@ import { Queue } from 'bullmq';
 import type { RedisOptions } from 'ioredis';
 import type Redis from 'ioredis';
 import type { Client } from 'discord.js';
-import { createLogger, RateLimiter, env as coreEnv, type PlatformEvents } from '@pavisie/core';
+import {
+  createLogger,
+  QUEUE_JOB_RETENTION,
+  RateLimiter,
+  env as coreEnv,
+  type PlatformEvents,
+} from '@pavisie/core';
 import { writeAudit, type PrismaClient } from '@pavisie/database';
 import type { PluginId } from '@pavisie/types';
 import {
@@ -31,12 +37,16 @@ export interface BuildContextDeps {
 }
 
 /** Returns (creating and caching on first use) the BullMQ `Queue` for `<pluginId>.<jobName>`. */
-function getOrCreateQueue(deps: BuildContextDeps, pluginId: PluginId, jobName: string): Queue {
+export function getOrCreateQueue(deps: BuildContextDeps, pluginId: PluginId, jobName: string): Queue {
   const key = `${pluginId}.${jobName}`;
   const existing = deps.queueCache.get(key);
   if (existing) return existing;
 
-  const queue = new Queue(key, { connection: deps.bullConnectionOptions });
+  // Bounded completed/failed retention so every-minute repeatable jobs don't grow Redis forever.
+  const queue = new Queue(key, {
+    connection: deps.bullConnectionOptions,
+    defaultJobOptions: { ...QUEUE_JOB_RETENTION },
+  });
   deps.queueCache.set(key, queue);
   return queue;
 }

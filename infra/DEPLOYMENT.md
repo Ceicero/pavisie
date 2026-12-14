@@ -477,6 +477,30 @@ means checking the health endpoints and logs:
   toward the memory limit over days usually means a leak worth investigating, not something to
   ignore.
 
+### Checking BullMQ queue sizes (read-only)
+
+Every queue the bot and API create keeps completed jobs for at most 24 hours or 1,000 jobs, and failed jobs for
+at most 7 days or 5,000 jobs (`QUEUE_JOB_RETENTION` in `packages/core/src/queue-retention.ts`). Jobs that
+set their own `removeOnComplete`/`removeOnFail` keep their own setting. If Redis memory keeps creeping up,
+these read-only commands show where it's going. Run them with `redis-cli -u "$REDIS_URL"` from a machine
+that can reach Redis:
+
+```sh
+INFO memory                                   # used_memory_human is the number to watch
+SCAN 0 MATCH 'bull:*:completed' COUNT 1000    # list the per-queue completed sets (repeat with the returned cursor)
+ZCARD 'bull:moderation.appeal-sync:completed' # completed jobs kept for one queue
+ZCARD 'bull:moderation.appeal-sync:failed'    # failed jobs kept for one queue
+LLEN  'bull:bot-actions:wait'                 # jobs waiting to run
+```
+
+Queue names are `<pluginId>.<jobName>` for plugin jobs, plus the API's `bot-actions`,
+`integrations.inbound` and `data-requests`. Only use read commands here. `DEL`, `FLUSHALL` or
+`obliterate` would drop scheduled jobs such as temp-ban expiries.
+
+BullMQ enforces retention only when another job in the same queue completes or fails. Jobs kept from
+before this setting existed are cleared in batches as new jobs finish, not all at once. A queue that
+never runs again keeps whatever it already holds.
+
 ## 10. Updating
 
 1. Push to `main` (or merge a PR into it).

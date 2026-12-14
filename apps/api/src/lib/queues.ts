@@ -1,5 +1,6 @@
 import { Queue } from 'bullmq';
 import type Redis from 'ioredis';
+import { QUEUE_JOB_RETENTION } from '@pavisie/core';
 
 /** Shared queue names the dashboard enqueues jobs onto (ARCHITECTURE.md §10, §9's `bot-actions`). */
 export const QUEUE_NAMES = {
@@ -32,7 +33,7 @@ export class QueueRegistry implements QueueRegistryLike {
   get(name: string): Queue {
     let queue = this.queues.get(name);
     if (!queue) {
-      queue = new Queue(name, { connection: this.connection });
+      queue = new Queue(name, { connection: this.connection, defaultJobOptions: { ...QUEUE_JOB_RETENTION } });
       this.queues.set(name, queue);
     }
     return queue;
