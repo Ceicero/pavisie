@@ -1,8 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ChatInputCommandInteraction, EmbedBuilder } from 'discord.js';
+import {
+  ApplicationCommandOptionType,
+  type ChatInputCommandInteraction,
+  type EmbedBuilder,
+} from 'discord.js';
 import RedisMock from 'ioredis-mock';
 import type Redis from 'ioredis';
-import { redisKey, t as coreT } from '@pavisie/core';
+import { PermissionError, redisKey, t as coreT } from '@pavisie/core';
 import type { StaffLevel } from '@pavisie/types';
 import { createTestContext, type TestContextOverrides } from '../../sdk/testing';
 import type { CommandContext } from '../../sdk';
@@ -349,5 +353,129 @@ describe('/tag show — per-user cooldown', () => {
     const enabled = buildShowContext({ userId, redis: disabled.redis });
     await tagCommand.execute(enabled.c);
     expectTagPosted(enabled.replies, enabled.updates);
+  });
+});
+
+interface CooldownSetCall {
+  guildId: string;
+  patch: unknown;
+  actor: { id: string; source: 'bot' | 'dashboard' | 'system' };
+}
+
+function buildCooldownContext(opts: { seconds?: number | null; staffLevel?: StaffLevel } = {}) {
+  const replies: { embeds?: EmbedBuilder[]; ephemeral?: boolean }[] = [];
+  const setConfigCalls: CooldownSetCall[] = [];
+  const cfg = configSchema.parse({
+    tags: { enabled: true, triggersEnabled: true, maxTags: 40, triggerCooldownSeconds: 20 },
+  });
+
+  const interaction = {
+    user: { id: 'admin-1' },
+    guild: { id: GUILD_ID },
+    options: {
+      getSubcommand: () => 'cooldown',
+      getInteger: (name: string, required?: boolean) => {
+        if (name !== 'seconds') {
+          if (required) throw new Error(`missing integer ${name}`);
+          return null;
+        }
+        if (opts.seconds === undefined) {
+          if (required) throw new Error('missing integer seconds');
+          return null;
+        }
+        return opts.seconds;
+      },
+    },
+    reply: vi.fn(async (payload: { embeds?: EmbedBuilder[]; ephemeral?: boolean }) => {
+      replies.push(payload);
+    }),
+  };
+
+  const { ctx } = createTestContext({
+    config: cfg,
+    overrides: {
+      setConfig: async <T>(
+        guildId: string,
+        patch: Partial<T>,
+        actor: { id: string; source: 'bot' | 'dashboard' | 'system' },
+      ) => {
+        setConfigCalls.push({ guildId, patch, actor });
+        return { ...cfg, ...patch } as T;
+      },
+    },
+  });
+
+  const c: CommandContext = {
+    interaction: interaction as unknown as ChatInputCommandInteraction<'cached'>,
+    ctx,
+    guildId: GUILD_ID,
+    staffLevel: opts.staffLevel ?? 'admin',
+    locale: 'en-US' as never,
+    t: realT,
+    config: async <T>() => cfg as T,
+  };
+
+  return { c, replies, setConfigCalls, cfg };
+}
+
+describe('/tag cooldown', () => {
+  it('registers a required seconds option from 1 to 3600', () => {
+    const json = tagCommand.data.toJSON();
+    const options = 'options' in json ? json.options : undefined;
+    const cooldown = options?.find((option) => option.name === 'cooldown');
+    expect(cooldown?.type).toBe(ApplicationCommandOptionType.Subcommand);
+    const seconds =
+      cooldown && 'options' in cooldown
+        ? cooldown.options?.find((option) => option.name === 'seconds')
+        : undefined;
+    expect(seconds).toMatchObject({
+      type: ApplicationCommandOptionType.Integer,
+      required: true,
+      min_value: 1,
+      max_value: 3600,
+    });
+  });
+
+  it.each([1, 45, 3600])(
+    'saves %s seconds into the existing tags config and confirms it',
+    async (seconds) => {
+      const { c, replies, setConfigCalls, cfg } = buildCooldownContext({ seconds });
+
+      await tagCommand.execute(c);
+
+      expect(setConfigCalls).toEqual([
+        {
+          guildId: GUILD_ID,
+          patch: { tags: { ...cfg.tags, triggerCooldownSeconds: seconds } },
+          actor: { id: 'admin-1', source: 'bot' },
+        },
+      ]);
+      expect(setConfigCalls[0]?.patch).toMatchObject({
+        tags: { enabled: true, triggersEnabled: true, maxTags: 40, triggerCooldownSeconds: seconds },
+      });
+      expect(replies).toHaveLength(1);
+      expect(replies[0]?.ephemeral).toBe(true);
+      expect(firstReplyText(replies)).toContain(realT('tag.cooldownSet', { seconds }));
+    },
+  );
+
+  it.each([0, -1, 3601, 1.5])('rejects %s without saving', async (seconds) => {
+    const { c, replies, setConfigCalls } = buildCooldownContext({ seconds });
+
+    await tagCommand.execute(c);
+
+    expect(setConfigCalls).toHaveLength(0);
+    expect(replies).toHaveLength(1);
+    expect(replies[0]?.ephemeral).toBe(true);
+    expect(firstReplyText(replies)).toContain(realT('tag.badCooldown', { min: 1, max: 3600 }));
+    expect(firstReplyText(replies)).not.toContain(realT('tag.cooldownSet', { seconds }));
+  });
+
+  it.each(['member', 'helper', 'moderator'] as const)('rejects %s before saving', async (staffLevel) => {
+    const { c, replies, setConfigCalls } = buildCooldownContext({ seconds: 30, staffLevel });
+
+    await expect(tagCommand.execute(c)).rejects.toBeInstanceOf(PermissionError);
+    expect(setConfigCalls).toHaveLength(0);
+    expect(replies).toHaveLength(0);
   });
 });

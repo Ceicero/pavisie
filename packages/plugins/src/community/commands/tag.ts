@@ -1,6 +1,7 @@
 // `/tag` — custom commands + auto-responders (spec CG-02). Members can `show`/`list`; moderators
-// `create`/`edit`/`delete`; admins configure keyword `trigger`s; helpers see `info`. Tags never run a scripting
-// language: content is plain text / a flat embed rendered with the fixed welcome-engine variable set.
+// `create`/`edit`/`delete`; admins configure keyword `trigger`s and the auto-responder cooldown; helpers see
+// `info`. Tags never run a scripting language: content is plain text / a flat embed rendered with the fixed
+// welcome-engine variable set.
 import {
   ActionRowBuilder,
   ChannelType,
@@ -48,6 +49,9 @@ export const TAG_MODAL_ACTION = 'tag-modal';
 export const TAG_DELETE_ACTION = 'tag-delete';
 const LIST_PAGE_SIZE = 15;
 const TAG_SHOW_COOLDOWN_SECONDS = 5;
+/** Matches `tags.triggerCooldownSeconds` in the community config schema. */
+const TRIGGER_COOLDOWN_MIN = 1;
+const TRIGGER_COOLDOWN_MAX = 3600;
 
 const TRIGGER_MODE_CHOICES: { name: string; value: TagTriggerModeValue }[] = [
   { name: 'None (turn the auto-responder off)', value: 'NONE' },
@@ -138,6 +142,19 @@ const data = new SlashCommandBuilder()
           .setDescription('Only respond in this channel (omit = every channel)')
           .setRequired(false)
           .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement),
+      ),
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName('cooldown')
+      .setDescription('Set the tag auto-responder cooldown (admin).')
+      .addIntegerOption((opt) =>
+        opt
+          .setName('seconds')
+          .setDescription('Seconds before the same tag can auto-reply again (1-3600)')
+          .setRequired(true)
+          .setMinValue(TRIGGER_COOLDOWN_MIN)
+          .setMaxValue(TRIGGER_COOLDOWN_MAX),
       ),
   )
   .addSubcommand((sub) =>
@@ -524,6 +541,40 @@ async function handleTrigger(c: CommandContext): Promise<void> {
   await c.interaction.reply({ embeds: [successEmbed(lines.join('\n\n'))], ephemeral: true });
 }
 
+/**
+ * Discord's default-member-permissions is per top-level command, and `/tag` stays open to members, so this
+ * admin-only subcommand gates on staff level in code (Manage Server resolves to `admin`).
+ */
+async function handleCooldown(c: CommandContext): Promise<void> {
+  assertStaffLevel(c.staffLevel, 'admin', c.t);
+  const seconds = c.interaction.options.getInteger('seconds', true);
+  if (!Number.isInteger(seconds) || seconds < TRIGGER_COOLDOWN_MIN || seconds > TRIGGER_COOLDOWN_MAX) {
+    await c.interaction.reply({
+      embeds: [errorEmbed(c.t('tag.badCooldown', { min: TRIGGER_COOLDOWN_MIN, max: TRIGGER_COOLDOWN_MAX }))],
+      ephemeral: true,
+    });
+    return;
+  }
+
+  const config = await c.config<CommunityConfig>();
+  try {
+    await c.ctx.setConfig<CommunityConfig>(
+      c.guildId,
+      { tags: { ...config.tags, triggerCooldownSeconds: seconds } },
+      { id: c.interaction.user.id, source: 'bot' },
+    );
+  } catch (err) {
+    c.ctx.logger.warn({ err, guildId: c.guildId }, 'community: failed to save tag trigger cooldown');
+    await c.interaction.reply({ embeds: [errorEmbed(c.t('tag.cooldownSaveFailed'))], ephemeral: true });
+    return;
+  }
+
+  await c.interaction.reply({
+    embeds: [successEmbed(c.t('tag.cooldownSet', { seconds }))],
+    ephemeral: true,
+  });
+}
+
 async function handleInfo(c: CommandContext): Promise<void> {
   assertStaffLevel(c.staffLevel, 'helper', c.t);
   if (!(await requireTagsEnabled(c))) return;
@@ -596,6 +647,7 @@ export const command: PluginCommand = {
     if (sub === 'edit') return handleEdit(c);
     if (sub === 'delete') return handleDelete(c);
     if (sub === 'trigger') return handleTrigger(c);
+    if (sub === 'cooldown') return handleCooldown(c);
     if (sub === 'info') return handleInfo(c);
     await c.interaction.reply({
       embeds: [errorEmbed(c.t('errors.not_found', { thing: 'Subcommand' }))],
