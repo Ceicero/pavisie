@@ -9,6 +9,7 @@
 // tests, a Redis fake with no BullMQ-script support) can never block or fail the dashboard request.
 import { Queue } from 'bullmq';
 import type Redis from 'ioredis';
+import { QUEUE_JOB_RETENTION } from '@pavisie/core';
 
 const QUEUE_OP_TIMEOUT_MS = 2000;
 
@@ -18,7 +19,8 @@ function communityQueue(redis: Redis, jobName: string): Queue {
   const key = `community.${jobName}`;
   const existing = queueCache.get(key);
   if (existing) return existing;
-  const queue = new Queue(key, { connection: redis });
+  // Same retention as the bot's plugin queues, so this handle never adds jobs with different defaults.
+  const queue = new Queue(key, { connection: redis, defaultJobOptions: { ...QUEUE_JOB_RETENTION } });
   queueCache.set(key, queue);
   return queue;
 }
@@ -48,9 +50,9 @@ export async function cancelAnnouncementJob(
   try {
     const queue = communityQueue(redis, 'announcement-run');
     if (cron) {
-      await withTimeout(queue.removeJobScheduler(`ann:${announcementId}`), QUEUE_OP_TIMEOUT_MS);
+      await withTimeout(queue.removeJobScheduler(`ann-${announcementId}`), QUEUE_OP_TIMEOUT_MS);
     } else {
-      await withTimeout(queue.remove(`ann:${announcementId}`), QUEUE_OP_TIMEOUT_MS);
+      await withTimeout(queue.remove(`ann-${announcementId}`), QUEUE_OP_TIMEOUT_MS);
     }
   } catch {
     // Best-effort — see module doc comment above.
