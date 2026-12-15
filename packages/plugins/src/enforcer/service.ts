@@ -9,8 +9,16 @@ import {
 } from '@pavisie/core';
 import { nextEnforcerRecordNumber } from '@pavisie/database/guild';
 import { Prisma, type EnforcerRecord, type ModerationCase, type PrismaClient } from '@pavisie/database';
-import { fetchMemberSafe, hierarchyGuard, resolveTextChannel, safeDm, type PluginContext } from '../sdk';
+import {
+  discordErrorCode,
+  fetchMemberSafe,
+  hierarchyGuard,
+  resolveTextChannel,
+  safeDm,
+  type PluginContext,
+} from '../sdk';
 import type {
+  BanLeaseHandle,
   EnforcerDecideInput,
   EnforcerDecideResult,
   EnforcerFlagInput,
@@ -521,8 +529,7 @@ async function recordEscalatedAction(
 ): Promise<void> {
   const decision = escalation.rule.action.toUpperCase() as 'TIMEOUT' | 'KICK' | 'BAN';
   const durationMs = escalation.rule.durationMs ?? null;
-  const decisionReason =
-    `Automatic escalation from a Warn decision: reached ${escalation.rule.warnings} active warning(s).`;
+  const decisionReason = `Automatic escalation from a Warn decision: reached ${escalation.rule.warnings} active warning(s).`;
 
   try {
     const escalationRecord = await withNextRecordNumber(ctx.prisma, escalation.case.guildId, (recordNumber) =>
@@ -748,22 +755,51 @@ export function createEnforcerService(ctx: PluginContext): EnforcerService {
             guardTarget();
             // Ban and case under the member's ban lease, as moderation's own ban() does: an older temp ban's
             // expiry that ran between the two would see no newer case and lift this ban.
+            const sinceCaseNumber = await Promise.resolve()
+              .then(() =>
+                ctx.prisma.moderationCase.aggregate({
+                  where: { guildId: input.guildId },
+                  _max: { caseNumber: true },
+                }),
+              )
+              .then((r) => r._max.caseNumber ?? 0)
+              .catch(() => 0);
             const created = await moderation.withBanLease(
               input.guildId,
               record.userId,
-              async () => {
+              async (lease?: BanLeaseHandle) => {
                 await guild.members.ban(record.userId, {
                   deleteMessageSeconds: input.banDeleteMessageSeconds ?? config.banDeleteMessageSeconds,
                   reason: input.reason,
                 });
-                return moderation.createCase({
+                const recordCase = () =>
+                  moderation.createCase({
+                    guildId: input.guildId,
+                    type: 'BAN',
+                    targetId: record.userId,
+                    moderatorId: input.moderatorId,
+                    reason: input.reason,
+                    source: actionSource,
+                    dmUser: false,
+                  });
+                // Same renew-and-settle as moderation's own ban(): if the lease lapsed, re-apply unless the member
+                // was unbanned meanwhile. Guarded, so a moderation service without it behaves as before.
+                if (!lease || !moderation.settleBanLease) return recordCase();
+                return moderation.settleBanLease(lease, {
                   guildId: input.guildId,
-                  type: 'BAN',
                   targetId: record.userId,
-                  moderatorId: input.moderatorId,
-                  reason: input.reason,
-                  source: actionSource,
-                  dmUser: false,
+                  reapply: () =>
+                    guild.members.ban(record.userId, { deleteMessageSeconds: 0, reason: input.reason }),
+                  isBanned: async () => {
+                    try {
+                      await guild.bans.fetch(record.userId);
+                      return true;
+                    } catch (err) {
+                      return discordErrorCode(err) === 10026 ? false : null;
+                    }
+                  },
+                  sinceCaseNumber,
+                  record: recordCase,
                 });
               },
               { waitMs: 3_000, failOpen: true },
@@ -1025,9 +1061,8 @@ export function createEnforcerService(ctx: PluginContext): EnforcerService {
       guildIdInput: string | { guildId: string },
     ): Promise<{ muteApplied: number; muteFailed: number }> {
       const guildId = typeof guildIdInput === 'string' ? guildIdInput : guildIdInput.guildId;
-      const { applyFlagQueueOverwrites, applyLedgerOverwrites, applyMuteRoleToChannels } = await import(
-        './channels'
-      );
+      const { applyFlagQueueOverwrites, applyLedgerOverwrites, applyMuteRoleToChannels } =
+        await import('./channels');
 
       const config = await ctx.getConfig<EnforcerConfig>(guildId);
       const guild = await ctx.client.guilds.fetch(guildId);

@@ -18,6 +18,7 @@ import {
   redisKey,
   sanitizeEmbedText,
 } from '@pavisie/core';
+import { discordErrorCode } from '../sdk/discord-errors';
 import {
   nextCaseNumber,
   withNextCaseNumber,
@@ -93,6 +94,8 @@ return 0
 /** A moderator's ban waits this long for an in-flight expiry lift (one Discord call) rather than failing. */
 const BAN_LEASE_WAIT_MS = 3_000;
 const BAN_LEASE_RETRY_MS = 100;
+/** Discord's "Unknown Ban": the user is not banned in this guild. */
+const UNKNOWN_BAN = 10026;
 
 /** Handed to the `withBanLease` callback. */
 export interface BanLease {
@@ -104,6 +107,20 @@ export interface BanLease {
    * without a lease, always resolves `false`.
    */
   renew(): Promise<boolean>;
+}
+
+/** What `settleBanLease` needs to finish a ban whose lease may have lapsed. */
+export interface BanLeaseSettleOptions<T> {
+  guildId: string;
+  targetId: string;
+  /** Applies the ban again, without deleting messages a second time. */
+  reapply: () => Promise<unknown>;
+  /** Whether the member is banned now; `null` when that could not be read. */
+  isBanned: () => Promise<boolean | null>;
+  /** The guild's highest case number before the ban started. */
+  sinceCaseNumber: number;
+  /** Writes the case. */
+  record: () => Promise<T>;
 }
 
 export interface BanLeaseOptions {
@@ -151,8 +168,7 @@ const CHANNEL_SETTINGS_REQUIRED_PERMISSIONS = [
 ] as const;
 
 /** Exactly the allow bits `lock()` grants the bot — used to recognise (and only then remove) its own overwrite. */
-const BOT_LOCK_ALLOW_BITS =
-  PermissionFlagsBits.SendMessages | PermissionFlagsBits.SendMessagesInThreads;
+const BOT_LOCK_ALLOW_BITS = PermissionFlagsBits.SendMessages | PermissionFlagsBits.SendMessagesInThreads;
 
 /** Case types whose affected user is worth DMing (excludes channel-level/administrative/self-explanatory types). */
 const DM_ELIGIBLE_TYPES = new Set<ModerationCaseType>([
@@ -879,6 +895,8 @@ export class ModerationServiceImpl implements ModerationService {
     const user = (await this.fetchUser(input.targetId)) ?? undefined;
 
     let dmSent = false;
+    // The latest case number before the ban, so a re-apply can tell whether an unban was recorded after it started.
+    const sinceCaseNumber = await this.latestCaseNumber(input.guildId);
     // The lease covers the DM, the Discord ban and the case write, so a concurrent temp-ban expiry cannot look
     // between the ban and its case, and a ban that gives up on a busy lease has not already told the user.
     const row = await this.withBanLease(
@@ -912,8 +930,14 @@ export class ModerationServiceImpl implements ModerationService {
             dmUser: false,
           });
 
-        if (await this.banLeaseStillHeld(lease, input.guildId, input.targetId)) return record();
-        return this.reapplyBanAfterLostLease(guild, input, record);
+        return this.settleBanLease(lease, {
+          guildId: input.guildId,
+          targetId: input.targetId,
+          reapply: () => guild.bans.create(input.targetId, { reason: input.reason, deleteMessageSeconds: 0 }),
+          isBanned: () => this.memberIsBanned(guild, input.targetId),
+          sinceCaseNumber,
+          record,
+        });
       },
       { waitMs: BAN_LEASE_WAIT_MS, failOpen: true },
     );
@@ -942,35 +966,129 @@ export class ModerationServiceImpl implements ModerationService {
     }
   }
 
+  /** The highest case number in the guild right now (0 when there are none, or when it cannot be read). */
+  private async latestCaseNumber(guildId: string): Promise<number> {
+    try {
+      const result = await this.ctx.prisma.moderationCase.aggregate({
+        where: { guildId },
+        _max: { caseNumber: true },
+      });
+      return result._max.caseNumber ?? 0;
+    } catch {
+      return 0;
+    }
+  }
+
   /**
-   * `ban()` lost its lease between taking it and recording the case, so a temp-ban expiry may have taken it, found no
-   * newer BAN case and lifted the ban just applied. Take the lease again (waiting for an in-flight expiry), re-apply
-   * the ban without deleting messages a second time, and record the case under it. The Discord ban already happened,
-   * so every failure here still records the case and logs for a moderator to check. A `/mod unban` that landed in the
-   * lapse window never takes the lease, so this re-apply undoes it; that is accepted over losing a fresh ban.
+   * Whether the member is currently banned. `false` only when Discord says so (Unknown Ban); any other failure to
+   * read the ban list is `null`, which callers treat as "unknown" and fail open.
    */
-  private async reapplyBanAfterLostLease(
-    guild: Guild,
-    input: BanInput,
-    record: () => Promise<ModerationCase>,
-  ): Promise<ModerationCase> {
-    const meta = { guildId: input.guildId, targetId: input.targetId };
+  private async memberIsBanned(guild: Guild, targetId: string): Promise<boolean | null> {
+    try {
+      await guild.bans.fetch(targetId);
+      return true;
+    } catch (err) {
+      if (discordErrorCode(err) === UNKNOWN_BAN) return false;
+      this.ctx.logger.warn(
+        { err: String(err), guildId: guild.id, targetId },
+        'moderation: could not check whether the member is banned; continuing as if they were',
+      );
+      return null;
+    }
+  }
+
+  /**
+   * Whether the ban should be put back after its lease lapsed. It should not when a moderator unbanned the member
+   * meanwhile: a newer UNBAN case that did not come from the automatic temp-ban expiry, or the member is not banned
+   * and no automatic expiry recorded an unban. An automatic expiry lifting the ban is exactly what the re-apply is
+   * for, so it never blocks it. Fails open (re-apply) when the case table cannot be read.
+   */
+  private async shouldReapplyBan(
+    guildId: string,
+    targetId: string,
+    sinceCaseNumber: number,
+    isBanned: () => Promise<boolean | null>,
+  ): Promise<boolean> {
+    let newerUnbans: { source: string }[];
+    try {
+      newerUnbans = await this.ctx.prisma.moderationCase.findMany({
+        where: { guildId, targetId, type: 'UNBAN', deletedAt: null, caseNumber: { gt: sinceCaseNumber } },
+        select: { source: true },
+      });
+    } catch (err) {
+      this.ctx.logger.warn(
+        { err: String(err), guildId, targetId },
+        'moderation: could not check for a newer unban; continuing',
+      );
+      return true;
+    }
+    if (newerUnbans.some((row) => row.source !== 'SYSTEM')) return false;
+    if (newerUnbans.length === 0 && (await isBanned()) === false) return false;
+    return true;
+  }
+
+  /** True if a BAN case for this member was recorded after case number `sinceCaseNumber`. Fails open (false). */
+  private async bannedSince(guildId: string, targetId: string, sinceCaseNumber: number): Promise<boolean> {
+    try {
+      const row = await this.ctx.prisma.moderationCase.findFirst({
+        where: { guildId, targetId, type: 'BAN', deletedAt: null, caseNumber: { gt: sinceCaseNumber } },
+        select: { id: true },
+      });
+      return row !== null;
+    } catch (err) {
+      this.ctx.logger.warn(
+        { err: String(err), guildId, targetId },
+        'moderation: could not check for a newer ban; continuing',
+      );
+      return false;
+    }
+  }
+
+  /**
+   * Shared by `ban()` and the Enforcer's BAN: after the Discord ban, confirm the lease is still held and record the
+   * case. If it lapsed, a temp-ban expiry may have taken it and lifted the ban just applied, so take the lease again
+   * (waiting for an in-flight expiry) and re-apply the ban without deleting messages a second time, unless an unban
+   * was recorded since the ban started or the member is no longer banned. The Discord ban already happened, so every
+   * failure here still records the case and logs for a moderator to check; nothing here throws to the caller except
+   * the record itself.
+   */
+  async settleBanLease<T>(lease: BanLease, options: BanLeaseSettleOptions<T>): Promise<T> {
+    if (await this.banLeaseStillHeld(lease, options.guildId, options.targetId)) return options.record();
+    return this.reapplyBanAfterLostLease(options);
+  }
+
+  private async reapplyBanAfterLostLease<T>(options: BanLeaseSettleOptions<T>): Promise<T> {
+    const { guildId, targetId, record } = options;
+    const meta = { guildId, targetId };
     this.ctx.logger.warn(
       meta,
       'moderation: ban lease lapsed before the case was recorded; re-applying the ban',
     );
     try {
       return await this.withBanLease(
-        input.guildId,
-        input.targetId,
+        guildId,
+        targetId,
         async () => {
-          try {
-            await guild.bans.create(input.targetId, { reason: input.reason, deleteMessageSeconds: 0 });
-          } catch (err) {
-            this.ctx.logger.error(
-              { ...meta, err: String(err) },
-              'moderation: could not re-apply a ban after its lease lapsed; check the member is still banned',
+          const skip = !(await this.shouldReapplyBan(
+            guildId,
+            targetId,
+            options.sinceCaseNumber,
+            options.isBanned,
+          ));
+          if (skip) {
+            this.ctx.logger.warn(
+              meta,
+              'moderation: not re-applying the ban after its lease lapsed; the member was unbanned or is not banned',
             );
+          } else {
+            try {
+              await options.reapply();
+            } catch (err) {
+              this.ctx.logger.error(
+                { ...meta, err: String(err) },
+                'moderation: could not re-apply a ban after its lease lapsed; check the member is still banned',
+              );
+            }
           }
           return record();
         },
@@ -1041,13 +1159,14 @@ export class ModerationServiceImpl implements ModerationService {
     const user = (await this.fetchUser(input.targetId)) ?? undefined;
 
     let dmSent = false;
+    const sinceCaseNumber = await this.latestCaseNumber(input.guildId);
     // Held across the DM, create, remove and the case write: if the cleanup unban fails, the BAN case written below
     // must exist before a temp-ban expiry can check for it, and a softban that gives up on a busy lease has not
     // already told the user.
     return this.withBanLease(
       input.guildId,
       input.targetId,
-      async () => {
+      async (lease) => {
         if (user && input.dmUser !== false && (await this.dmAllowed(input.guildId))) {
           const hintedCaseNumber = await nextCaseNumber(this.ctx.prisma, input.guildId);
           dmSent = await this.sendCaseDmToUser(
@@ -1061,31 +1180,50 @@ export class ModerationServiceImpl implements ModerationService {
           reason: input.reason ?? 'Softban',
           deleteMessageSeconds: input.deleteMessageSeconds ?? 86400,
         });
-        try {
-          await guild.bans.remove(input.targetId, 'Softban cleanup — automatic unban after message purge.');
-        } catch (err) {
-          // The ban went through but the automatic unban did not: the member is now BANNED. Record exactly that, as
-          // a BAN case, so the record matches Discord and `/mod unban` (or a temp-ban expiry) finds it.
-          const row = await this.recordAppliedAction({
-            guildId: input.guildId,
-            type: 'BAN',
-            targetId: input.targetId,
-            moderatorId: input.moderatorId,
-            reason: input.reason,
-            evidenceUrls: input.evidenceUrls,
-            source: input.source,
-            dmUser: false,
-            metadata: { softban: true, softbanUnbanFailed: true },
-          });
-          if (dmSent) await this.markDmSent(row);
+
+        // A softban ends with the member unbanned, so a lapsed lease is never answered by banning again. What it can
+        // cost is the cleanup unban lifting a ban that another action applied in the meantime: if the lease lapsed,
+        // take it again and leave a newer ban in place instead of lifting it.
+        let skipCleanupUnban = false;
+        if (!(await this.banLeaseStillHeld(lease, input.guildId, input.targetId))) {
+          skipCleanupUnban = await this.softbanKeepsNewerBan(input, sinceCaseNumber);
+        }
+
+        if (!skipCleanupUnban) {
+          try {
+            await guild.bans.remove(input.targetId, 'Softban cleanup — automatic unban after message purge.');
+          } catch (err) {
+            // The ban went through but the automatic unban did not: the member is now BANNED. Record exactly that, as
+            // a BAN case, so the record matches Discord and `/mod unban` (or a temp-ban expiry) finds it.
+            const row = await this.recordAppliedAction({
+              guildId: input.guildId,
+              type: 'BAN',
+              targetId: input.targetId,
+              moderatorId: input.moderatorId,
+              reason: input.reason,
+              evidenceUrls: input.evidenceUrls,
+              source: input.source,
+              dmUser: false,
+              metadata: { softban: true, softbanUnbanFailed: true },
+            });
+            if (dmSent) await this.markDmSent(row);
+            this.ctx.logger.warn(
+              { err: String(err), guildId: input.guildId, caseId: row.id },
+              'moderation: softban unban failed; member left banned and recorded as a BAN case',
+            );
+            throw new AppError(
+              'softban_unban_failed',
+              `The member was banned and their recent messages were deleted, but the automatic unban failed, so they are still banned (case #${row.caseNumber}). Use \`/mod unban\` to lift it.`,
+              { status: 502, expose: true },
+            );
+          }
+        }
+
+        // Confirm the lease once more before the case write; a lapse here only needs a log line.
+        if (!(await this.banLeaseStillHeld(lease, input.guildId, input.targetId))) {
           this.ctx.logger.warn(
-            { err: String(err), guildId: input.guildId, caseId: row.id },
-            'moderation: softban unban failed; member left banned and recorded as a BAN case',
-          );
-          throw new AppError(
-            'softban_unban_failed',
-            `The member was banned and their recent messages were deleted, but the automatic unban failed, so they are still banned (case #${row.caseNumber}). Use \`/mod unban\` to lift it.`,
-            { status: 502, expose: true },
+            { guildId: input.guildId, targetId: input.targetId },
+            'moderation: ban lease lapsed before the softban case was recorded; recording it anyway',
           );
         }
 
@@ -1098,12 +1236,45 @@ export class ModerationServiceImpl implements ModerationService {
           evidenceUrls: input.evidenceUrls,
           source: input.source,
           dmUser: false,
+          ...(skipCleanupUnban ? { metadata: { softban: true, softbanUnbanSkipped: true } } : {}),
         });
+        if (dmSent) await this.markDmSent(row);
 
-        return dmSent ? this.markDmSent(row) : row;
+        if (skipCleanupUnban) {
+          throw new AppError(
+            'softban_newer_ban_kept',
+            `The member's recent messages were deleted, but they were banned again by another action, so they remain banned (case #${row.caseNumber}). Use \`/mod unban\` if that is not intended.`,
+            { status: 409, expose: true },
+          );
+        }
+        return row;
       },
       { waitMs: BAN_LEASE_WAIT_MS, failOpen: true },
     );
+  }
+
+  /**
+   * After a softban's lease lapsed: true if a newer ban should be left in place instead of running the cleanup unban.
+   * Takes the lease again (waiting for an in-flight action) and looks for a BAN case recorded since the softban
+   * started. Every failure means "no newer ban found", so the cleanup unban runs as it always did.
+   */
+  private async softbanKeepsNewerBan(input: SoftbanInput, sinceCaseNumber: number): Promise<boolean> {
+    const meta = { guildId: input.guildId, targetId: input.targetId };
+    this.ctx.logger.warn(meta, 'moderation: ban lease lapsed during a softban; checking for a newer ban');
+    try {
+      return await this.withBanLease(
+        input.guildId,
+        input.targetId,
+        () => this.bannedSince(input.guildId, input.targetId, sinceCaseNumber),
+        { waitMs: BAN_LEASE_WAIT_MS, failOpen: true },
+      );
+    } catch (err) {
+      this.ctx.logger.error(
+        { ...meta, err: String(err) },
+        'moderation: could not re-take the ban lease during a softban; running the cleanup unban',
+      );
+      return false;
+    }
   }
 
   async unban(input: UnbanInput): Promise<ModerationCase> {
@@ -1481,10 +1652,7 @@ export class ModerationServiceImpl implements ModerationService {
   }
 
   /** Returns whether the appeal actually reached a staff channel (false when none is configured or reachable). */
-  private async postAppealPrompt(
-    appeal: ModerationAppeal,
-    caseNumber: number | null,
-  ): Promise<boolean> {
+  private async postAppealPrompt(appeal: ModerationAppeal, caseNumber: number | null): Promise<boolean> {
     const channelId = await this.resolveAppealsChannelId(appeal.guildId);
     if (!channelId) return false;
     const guild = await this.fetchGuild(appeal.guildId);
