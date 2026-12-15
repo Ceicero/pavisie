@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { PermissionFlagsBits, type EmbedBuilder } from 'discord.js';
+import { describe, expect, it, vi } from 'vitest';
 import { EMBED_LIMITS } from '@pavisie/core';
+import { parseCustomId, type ComponentContext, type ComponentHandler, type PluginContext } from '../../sdk';
+import { createTestContext } from '../../sdk/testing';
+import { embedBuilderComponents } from '../components/embed-builder';
 import {
   embedPayloadFromJson,
   EmbedPayloadError,
@@ -7,6 +11,7 @@ import {
   parseColorHex,
   sanitizeEmbedPayload,
 } from '../embed-payload';
+import en from '../locales/en.json';
 
 describe('parseColorHex', () => {
   it('parses "#RRGGBB" and bare "RRGGBB"', () => {
@@ -134,5 +139,236 @@ describe('embedPayloadFromJson', () => {
 
   it('throws EmbedPayloadError when a known field has the wrong type', () => {
     expect(() => embedPayloadFromJson(JSON.stringify({ title: 12345 }))).toThrow(EmbedPayloadError);
+  });
+});
+
+const USER_ID = '123456789012345678';
+const CHANNEL_ID = '223456789012345678';
+const VARIABLES_HINT =
+  'You can use {user}, {user.tag}, {user.id}, {server}, {memberCount}, and {mention} in the title, description, and footer.';
+
+interface OutgoingMessage {
+  content?: string;
+  embeds?: EmbedBuilder[];
+  components?: { toJSON: () => { components: { custom_id?: string }[] } }[];
+  allowedMentions?: { parse?: string[]; users?: string[]; roles?: string[] };
+  ephemeral?: boolean;
+}
+
+interface Actor {
+  id: string;
+  username: string;
+  tag: string;
+}
+
+interface GuildLike {
+  name: string;
+  memberCount: number;
+  channels?: { fetch: (id: string) => Promise<unknown> };
+}
+
+function component(action: string): ComponentHandler {
+  const found = embedBuilderComponents.find((handler) => handler.action === action);
+  if (!found) throw new Error(`missing component ${action}`);
+  return found;
+}
+
+function embedData(message: OutgoingMessage | undefined) {
+  const json = message?.embeds?.[0]?.toJSON();
+  if (!json) throw new Error('expected an embed');
+  return json;
+}
+
+function expectPingsBlocked(message: OutgoingMessage | undefined): void {
+  expect(message?.allowedMentions).toEqual({ parse: [] });
+  expect(message?.allowedMentions).not.toHaveProperty('users');
+  expect(message?.allowedMentions).not.toHaveProperty('roles');
+}
+
+function textChannel() {
+  const send = vi.fn(async (_payload: OutgoingMessage) => ({ id: 'message-1' }));
+  const channel = {
+    id: CHANNEL_ID,
+    isTextBased: () => true,
+    send,
+    guild: { members: { me: { id: 'bot-1' } } },
+    permissionsFor: () => ({ bitfield: PermissionFlagsBits.Administrator }),
+  };
+  return { channel, send };
+}
+
+async function runHandler(
+  handler: ComponentHandler,
+  interaction: Record<string, unknown>,
+  args: string[],
+  ctx: PluginContext,
+): Promise<void> {
+  await handler.handler({
+    interaction,
+    ctx,
+    guildId: 'guild-1',
+    staffLevel: 'member',
+    locale: 'en-US',
+    t: (key: string) => {
+      const bundle = en as unknown as Record<string, Record<string, string>>;
+      const [group, name] = key.split('.');
+      return bundle[group]?.[name] ?? key;
+    },
+    config: async <T>() => ({}) as T,
+    args,
+  } as unknown as ComponentContext);
+}
+
+async function preview(input: {
+  fields: Record<string, string>;
+  user?: Actor;
+  guild?: GuildLike;
+}): Promise<{ message: OutgoingMessage; user: Actor; guild: GuildLike; ctx: PluginContext }> {
+  const user = input.user ?? { id: USER_ID, username: 'Ada', tag: 'Ada#1000' };
+  const guild = input.guild ?? { name: 'Northwind', memberCount: 42 };
+  const reply = vi.fn(async (_message: OutgoingMessage) => undefined);
+  const { ctx } = createTestContext();
+  await runHandler(
+    component('embed-modal'),
+    {
+      fields: { getTextInputValue: (id: string) => input.fields[id] ?? '' },
+      reply,
+      user,
+      guild,
+    },
+    [user.id],
+    ctx,
+  );
+  const message = reply.mock.calls[0]?.[0];
+  if (!message) throw new Error('expected a preview reply');
+  return { message, user, guild, ctx };
+}
+
+function pendingIdOf(message: OutgoingMessage): string {
+  const customId = message.components?.[0]?.toJSON().components[0]?.custom_id;
+  if (!customId) throw new Error('preview did not include a channel select');
+  return parseCustomId(customId).args[1] ?? '';
+}
+
+describe('embed builder template variables', () => {
+  it('lists the supported variables, including camelCase {memberCount}, on the preview', async () => {
+    const copy = (en.embed as Record<string, string>).variables;
+    expect(copy).toBe(VARIABLES_HINT);
+    expect(copy).toContain('{memberCount}');
+    expect(copy).not.toContain('{membercount}');
+
+    const { message } = await preview({
+      fields: {
+        title: 'Hi {user}',
+        description: '{server} has {memberCount} members. {unknown} {membercount}',
+        footer: '{user.tag} ({user.id})',
+        colorHex: '#5865F2',
+      },
+    });
+
+    expect(message.ephemeral).toBe(true);
+    expect(message.content).toBe(VARIABLES_HINT);
+    const embed = embedData(message);
+    expect(embed.title).toBe('Hi Ada');
+    expect(embed.description).toBe('Northwind has 42 members. {unknown} {membercount}');
+    expect(embed.footer?.text).toBe('Ada#1000 (123456789012345678)');
+    expect(embed.color).toBe(0x5865f2);
+    expectPingsBlocked(message);
+  });
+
+  it('keeps the stored draft unrendered so editing still shows the tokens', async () => {
+    const template = `${'y'.repeat(2040)}{server}`;
+    const guild = { name: 'S'.repeat(100), memberCount: 42 };
+    const { message, user, ctx } = await preview({ fields: { footer: template }, guild });
+
+    const rendered = embedData(message).footer?.text ?? '';
+    expect(rendered.length).toBeLessThanOrEqual(EMBED_LIMITS.footer);
+    expect(rendered.startsWith('y'.repeat(2040))).toBe(true);
+    expect(rendered).toContain('S');
+    expect(rendered).not.toContain('{server}');
+    expectPingsBlocked(message);
+
+    const showModal = vi.fn(async (_modal: { toJSON: () => unknown }) => undefined);
+    await runHandler(
+      component('embed-edit'),
+      { showModal, update: vi.fn(), user, guild },
+      [user.id, pendingIdOf(message)],
+      ctx,
+    );
+    const modal = showModal.mock.calls[0]?.[0];
+    if (!modal) throw new Error('expected the edit modal');
+    expect(JSON.stringify(modal.toJSON())).toContain(template);
+  });
+
+  it('renders the same variables when the embed is sent', async () => {
+    const { message, user, guild, ctx } = await preview({
+      fields: {
+        title: 'Hi {user}',
+        description: '{server} / {memberCount} / {notAVar}',
+        footer: '{user.tag}',
+      },
+    });
+    const { channel, send } = textChannel();
+    const update = vi.fn(async (_message: OutgoingMessage) => undefined);
+    await runHandler(
+      component('embed-channel'),
+      {
+        values: [CHANNEL_ID],
+        user,
+        guild: { ...guild, channels: { fetch: async () => channel } },
+        update,
+        message: { components: [] },
+      },
+      [user.id, pendingIdOf(message)],
+      ctx,
+    );
+
+    const sent = send.mock.calls[0]?.[0];
+    expect(embedData(sent).title).toBe('Hi Ada');
+    expect(embedData(sent).description).toBe('Northwind / 42 / {notAVar}');
+    expect(embedData(sent).footer?.text).toBe('Ada#1000');
+    expectPingsBlocked(sent);
+    expectPingsBlocked(update.mock.calls[0]?.[0]);
+  });
+
+  it('renders {mention} and blocks every ping, including the author', async () => {
+    const { message, user, guild, ctx } = await preview({
+      fields: { title: '{mention}', description: 'hey {mention} @everyone <@999888777666555444>' },
+    });
+    const previewEmbed = embedData(message);
+    expect(previewEmbed.title).toBe(`<@${USER_ID}>`);
+    expect(previewEmbed.description).toBe(`hey <@${USER_ID}> [mention] [mention]`);
+    expectPingsBlocked(message);
+
+    const { channel, send } = textChannel();
+    await runHandler(
+      component('embed-channel'),
+      {
+        values: [CHANNEL_ID],
+        user,
+        guild: { ...guild, channels: { fetch: async () => channel } },
+        update: vi.fn(async () => undefined),
+        message: { components: [] },
+      },
+      [user.id, pendingIdOf(message)],
+      ctx,
+    );
+    const sent = send.mock.calls[0]?.[0];
+    expect(embedData(sent).title).toBe(`<@${USER_ID}>`);
+    expect(embedData(sent).description).toBe(`hey <@${USER_ID}> [mention] [mention]`);
+    expectPingsBlocked(sent);
+  });
+
+  it('strips mentions that variable values introduce, after rendering', async () => {
+    const { message } = await preview({
+      fields: { title: '{user}', description: '{server}' },
+      user: { id: USER_ID, username: 'Ada @everyone', tag: 'Ada#1000' },
+      guild: { name: 'Northwind <@999888777666555444>', memberCount: 3 },
+    });
+    const embed = embedData(message);
+    expect(embed.title).toBe('Ada [mention]');
+    expect(embed.description).toBe('Northwind [mention]');
+    expect(embed.title).not.toContain('@everyone');
+    expect(embed.description).not.toContain('<@999888777666555444>');
   });
 });
