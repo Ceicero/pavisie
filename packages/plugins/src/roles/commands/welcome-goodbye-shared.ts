@@ -30,6 +30,17 @@ function embedTextValue(value: unknown, maxLength: number): string {
   return '';
 }
 
+/** Discord text-input cap for the embed image URL. Prefill is sliced to this so `showModal` cannot reject it. */
+const EMBED_IMAGE_URL_MAX = 2048;
+
+/** `embed.image` is stored as `{ url }`. The modal prefills from that string via `embedTextValue`. */
+function embedImageUrl(image: unknown): unknown {
+  if (image !== null && typeof image === 'object' && 'url' in image) {
+    return (image as { url?: unknown }).url;
+  }
+  return undefined;
+}
+
 export function buildSectionCommand(section: Section): PluginCommand['data'] {
   const noun = section === 'welcome' ? 'welcome' : 'goodbye';
   const builder = new SlashCommandBuilder()
@@ -41,7 +52,7 @@ export function buildSectionCommand(section: Section): PluginCommand['data'] {
     )
     .setDMPermission(false)
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
-    .addSubcommand((sub) =>
+    .addSubcommand((sub) => {
       sub
         .setName('set')
         .setDescription(`Set the ${noun} channel/message.`)
@@ -61,8 +72,20 @@ export function buildSectionCommand(section: Section): PluginCommand['data'] {
         )
         .addBooleanOption((opt) =>
           opt.setName('dm').setDescription(`Also DM the member the ${noun} message`),
-        ),
-    )
+        );
+      // Goodbye has no separate DM text: the member has already left, so the DM is the channel post or nothing.
+      if (section === 'welcome') {
+        sub.addStringOption((opt) =>
+          opt
+            .setName('dm_message')
+            .setDescription(
+              'Welcome DM text. Empty clears it. Vars: {user} {user.tag} {user.id} {server} {memberCount} {mention}',
+            )
+            .setMaxLength(2000),
+        );
+      }
+      return sub;
+    })
     .addSubcommand((sub) => sub.setName('embed').setDescription(`Build the ${noun} embed (opens a form).`))
     .addSubcommand((sub) =>
       sub
@@ -98,10 +121,18 @@ export function buildSectionExecute(section: Section) {
       const channel = interaction.options.getChannel('channel');
       const message = interaction.options.getString('message');
       const dm = interaction.options.getBoolean('dm');
+      // Goodbye has no dm_message option: the member has left, so the DM stays the channel post.
+      const dmMessage = section === 'welcome' ? interaction.options.getString('dm_message') : null;
 
-      if (channel === null && message === null && dm === null) {
+      if (channel === null && message === null && dm === null && dmMessage === null) {
         await interaction.reply({
-          embeds: [errorEmbed('Provide at least one of channel, message, or dm.')],
+          embeds: [
+            errorEmbed(
+              section === 'welcome'
+                ? 'Provide at least one of channel, message, dm, or dm_message.'
+                : 'Provide at least one of channel, message, or dm.',
+            ),
+          ],
           ephemeral: true,
         });
         return;
@@ -111,6 +142,7 @@ export function buildSectionExecute(section: Section) {
       if (channel !== null) patch.channelId = channel.id;
       if (message !== null) patch.message = message;
       if (dm !== null) patch.dm = dm;
+      if (dmMessage !== null) patch.dmMessage = dmMessage.trim() === '' ? null : dmMessage;
 
       await patchSection(c, section, patch);
       await c.ctx.audit({
@@ -189,6 +221,20 @@ export function buildSectionExecute(section: Section) {
                 .setRequired(false)
                 .setMaxLength(256)
                 .setValue(embedTextValue(existing.footer, 256))
+                .toJSON(),
+            ],
+          } as never,
+          {
+            type: 1,
+            components: [
+              new TextInputBuilder()
+                .setCustomId('image')
+                .setLabel('Image URL')
+                .setPlaceholder('https://example.com/image.png')
+                .setStyle(TextInputStyle.Short)
+                .setRequired(false)
+                .setMaxLength(EMBED_IMAGE_URL_MAX)
+                .setValue(embedTextValue(embedImageUrl(existing.image), EMBED_IMAGE_URL_MAX))
                 .toJSON(),
             ],
           } as never,

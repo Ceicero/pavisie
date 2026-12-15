@@ -6,9 +6,15 @@ const welcomeGoodbyeSchema = z.object({
   enabled: z.boolean().default(false),
   channelId: z.string().nullable().default(null),
   message: z.string().max(2000).nullable().default(null),
-  /** Raw embed JSON (title/description/color/fields/footer/etc) built via the `/welcome embed` modal or the dashboard. */
+  /** Raw embed JSON (title/description/color/image/fields/footer/etc) built via the `/welcome embed` modal or the dashboard. */
   embed: z.record(z.string(), z.unknown()).nullable().default(null),
   dm: z.boolean().default(false),
+  /**
+   * Separate DM body. Null (the default) DMs the same payload as the channel post.
+   * Set from `/welcome set` only — goodbye has no DM-text option, because the member has left.
+   * An empty value is stored as null.
+   */
+  dmMessage: z.string().max(2000).nullable().default(null),
 });
 
 const onboardingStepSchema = z.object({
