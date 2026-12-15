@@ -3657,6 +3657,19 @@
               ]
             },
             {
+              "name": "cooldown",
+              "fullName": "/tag cooldown",
+              "description": "Set the tag auto-responder cooldown (admin).",
+              "options": [
+                {
+                  "name": "seconds",
+                  "description": "Seconds before the same tag can auto-reply again (1-3600)",
+                  "required": true,
+                  "type": "Integer"
+                }
+              ]
+            },
+            {
               "name": "info",
               "fullName": "/tag info",
               "description": "Show a tag’s uses, trigger, and history (helper+).",
