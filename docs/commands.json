@@ -2177,6 +2177,12 @@
                   "description": "Also DM the member the welcome message",
                   "required": false,
                   "type": "Boolean"
+                },
+                {
+                  "name": "dm_message",
+                  "description": "Welcome DM text. Empty clears it. Vars: {user} {user.tag} {user.id} {server} {memberCount} {mention}",
+                  "required": false,
+                  "type": "String"
                 }
               ]
             },
