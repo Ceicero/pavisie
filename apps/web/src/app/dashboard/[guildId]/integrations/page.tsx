@@ -86,6 +86,8 @@ export default function IntegrationsPage() {
     // meaningfully here) — this must fire once per incoming `?error=`, not on every render.
   }, [searchParams]);
 
+  const alertsFailed = Boolean(alertsQuery.error) && !alertsQuery.data;
+
   const watchCounts = React.useMemo(() => {
     const counts = new Map<string, number>();
     for (const conn of alertsQuery.data ?? []) {
@@ -157,12 +159,21 @@ export default function IntegrationsPage() {
               ))}
             </div>
           ) : (
+            <>
+            {alertsFailed ? (
+              <div className="mb-4 flex justify-end">
+                <Button size="sm" variant="outline" onClick={() => alertsQuery.refetch()}>
+                  Try again
+                </Button>
+              </div>
+            ) : null}
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {providersQuery.data.map((provider) => (
                 <ProviderCard
                   key={provider.id}
                   provider={provider}
                   watchCount={watchCounts.get(provider.id)}
+                  watchCountUnavailable={alertsFailed}
                   onAddWatch={() => setAddAlertProvider(provider.id as AlertProviderId)}
                   connections={connectionsByProvider.get(provider.id)}
                   liveByConnectionId={liveByConnectionId}
@@ -173,6 +184,7 @@ export default function IntegrationsPage() {
                 />
               ))}
             </div>
+            </>
           )}
         </CardContent>
       </Card>

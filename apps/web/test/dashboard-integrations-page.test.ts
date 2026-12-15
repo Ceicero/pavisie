@@ -132,3 +132,104 @@ describe('integrations page connections error states', () => {
     expect(html).not.toContain('Try again');
   });
 });
+
+import { ProviderCard, watchCountLabel } from '../src/components/dashboard/integrations/provider-card';
+
+const ALERTS_ERROR = 'alerts failed';
+const ALERTS_KEY = integrationsQueryKeys.alerts(GUILD);
+const alertWatchFixture: IntegrationConnectionDetailDto = { ...connectionFixture, id: 'watch-1' };
+
+function setQueryErrorKeepingData(client: QueryClient, queryKey: readonly unknown[], error: Error): void {
+  client.getQueryCache().find({ queryKey })?.setState({
+    status: 'error',
+    fetchStatus: 'idle',
+    error,
+    errorUpdateCount: 1,
+    errorUpdatedAt: Date.now(),
+    fetchFailureCount: 1,
+    fetchFailureReason: error,
+  });
+}
+
+function seedProviders(client: QueryClient): void {
+  client.setQueryData(integrationsQueryKeys.providers(GUILD), [providerFixture]);
+  client.setQueryData(integrationsQueryKeys.connections(GUILD), []);
+}
+
+describe('watchCountLabel', () => {
+  it('returns "Something went wrong" when the count is unavailable', () => {
+    expect(watchCountLabel(undefined, true)).toBe('Something went wrong');
+    expect(watchCountLabel(3, true)).toBe('Something went wrong');
+  });
+
+  it('returns the existing count text otherwise', () => {
+    expect(watchCountLabel(undefined, false)).toBe('0 watches');
+    expect(watchCountLabel(0, false)).toBe('0 watches');
+    expect(watchCountLabel(1, false)).toBe('1 watch');
+    expect(watchCountLabel(2, false)).toBe('2 watches');
+  });
+});
+
+describe('integrations page alerts error states', () => {
+  it('shows "Something went wrong" instead of "0 watches", plus one retry-only "Try again", when alerts fail with no data', () => {
+    const html = renderPage((client) => {
+      seedProviders(client);
+      setQueryError(client, ALERTS_KEY, new Error(ALERTS_ERROR));
+    });
+    expect(html).toContain('Twitch');
+    expect(html).toContain('Something went wrong');
+    expect(html).not.toContain('0 watches');
+    // Providers card retry button plus the AlertsList ErrorState retry on the default Alerts tab.
+    expect(count(html, 'Try again')).toBe(2);
+    expect(html).toContain('Add watch');
+  });
+
+  it('keeps the real watch counts and shows no retry when a refetch fails but alerts are cached', () => {
+    const html = renderPage((client) => {
+      seedProviders(client);
+      client.setQueryData(ALERTS_KEY, [alertWatchFixture, { ...alertWatchFixture, id: 'watch-2' }]);
+      setQueryErrorKeepingData(client, ALERTS_KEY, new Error(ALERTS_ERROR));
+    });
+    expect(html).toContain('2 watches');
+    // The AlertsList on the default Alerts tab shows its ErrorState whenever its query has an error, even
+    // with cached data (pre-existing behavior, out of scope). So check the Providers card itself: no
+    // "Something went wrong" count, and only the AlertsList retry, not the Providers card retry row.
+    expect(html).not.toContain('text-muted-foreground">Something went wrong<');
+    expect(count(html, 'Try again')).toBe(1);
+  });
+
+  it('still shows "0 watches" when alerts load with no watches', () => {
+    const html = renderPage((client) => {
+      seedProviders(client);
+      client.setQueryData(ALERTS_KEY, []);
+    });
+    expect(html).toContain('0 watches');
+    expect(html).not.toContain('Something went wrong');
+    expect(html).not.toContain('Try again');
+  });
+
+  it('shows only the existing ErrorState, with no alerts retry row, when providers fail and alerts fail', () => {
+    const html = renderPage((client) => {
+      setQueryError(client, integrationsQueryKeys.providers(GUILD), new Error(PROVIDERS_ERROR));
+      client.setQueryData(integrationsQueryKeys.connections(GUILD), []);
+      setQueryError(client, ALERTS_KEY, new Error(ALERTS_ERROR));
+    });
+    expect(count(html, PROVIDERS_ERROR)).toBe(1);
+    // Providers ErrorState retry plus the AlertsList retry; no extra retry row because the grid is not rendered.
+    expect(count(html, 'Try again')).toBe(2);
+    expect(html).not.toContain('>Twitch<');
+  });
+
+  it('ProviderCard shows "Something went wrong" and keeps "Add watch" when the watch count is unavailable', () => {
+    const html = renderToStaticMarkup(
+      createElement(ProviderCard, {
+        provider: providerFixture,
+        watchCountUnavailable: true,
+        onAddWatch: () => undefined,
+      }),
+    );
+    expect(html).toContain('Something went wrong');
+    expect(html).not.toContain('watches');
+    expect(html).toContain('Add watch');
+  });
+});

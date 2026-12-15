@@ -11,6 +11,8 @@ import type {
 export interface ProviderCardProps {
   provider: IntegrationProviderInfoDto;
   watchCount?: number;
+  /** True when the alerts query failed with no data, so the watch count is unknown and must not read "0 watches". */
+  watchCountUnavailable?: boolean;
   onAddWatch?: () => void;
   /** Every (non-chat-kind) connection for this provider, in the order `useConnections` returned them
    * (`createdAt: desc`) — unlimited, not just the first one. A guild can have any number of connections per
@@ -57,9 +59,17 @@ function connectionDisplayName(connection: IntegrationConnectionDetailDto): stri
   return `Account ${connection.id.slice(0, 6)}`;
 }
 
+/** Text for the watch count: the existing "Something went wrong" when the count is unavailable, else "N watch(es)". */
+export function watchCountLabel(watchCount: number | undefined, unavailable: boolean): string {
+  if (unavailable) return 'Something went wrong';
+  const count = watchCount ?? 0;
+  return `${count} watch${count === 1 ? '' : 'es'}`;
+}
+
 export function ProviderCard({
   provider,
   watchCount,
+  watchCountUnavailable = false,
   onAddWatch,
   connections = [],
   liveByConnectionId,
@@ -150,7 +160,7 @@ export function ProviderCard({
         {provider.supportsAlerts ? (
           <div className="flex items-center justify-between gap-2 pt-1">
             <span className="text-xs text-muted-foreground">
-              {watchCount ?? 0} watch{watchCount === 1 ? '' : 'es'}
+              {watchCountLabel(watchCount, watchCountUnavailable)}
             </span>
             <Button size="sm" variant="outline" onClick={onAddWatch} disabled={!provider.available}>
               Add watch
