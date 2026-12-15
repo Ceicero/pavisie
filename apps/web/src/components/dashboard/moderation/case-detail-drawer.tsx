@@ -53,6 +53,26 @@ export function caseExpirySuffix(
   return notApplied === true ? ' (not confirmed)' : ' (already applied)';
 }
 
+export type CaseSectionState = 'loading' | 'error' | 'ready';
+
+/** State of the drawer's warnings or notes section. A failed query with no data is an error, not an empty "None."; cached data stays ready after a failed refetch. */
+export function caseSectionState(isLoading: boolean, error: unknown, data: unknown): CaseSectionState {
+  if (isLoading) return 'loading';
+  if (error && !data) return 'error';
+  return 'ready';
+}
+
+function CaseSectionError({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+      <span role="status">Something went wrong</span>
+      <Button size="sm" variant="outline" onClick={onRetry}>
+        Try again
+      </Button>
+    </div>
+  );
+}
+
 /** Detail drawer for one moderation case: full metadata, evidence links, an editable reason, and the target's recent warnings/notes. */
 export function CaseDetailDrawer({ guildId, caseRow, onOpenChange }: CaseDetailDrawerProps) {
   const [reasonDraft, setReasonDraft] = React.useState('');
@@ -176,8 +196,10 @@ export function CaseDetailDrawer({ guildId, caseRow, onOpenChange }: CaseDetailD
 
               <div>
                 <Label>Warnings for this user</Label>
-                {warnings.isLoading ? (
+                {caseSectionState(warnings.isLoading, warnings.error, warnings.data) === 'loading' ? (
                   <Skeleton className="mt-2 h-16 w-full" />
+                ) : caseSectionState(warnings.isLoading, warnings.error, warnings.data) === 'error' ? (
+                  <CaseSectionError onRetry={() => warnings.refetch()} />
                 ) : (
                   <ul className="mt-2 space-y-1 text-sm">
                     {(warnings.data?.items ?? []).length === 0 ? (
@@ -197,8 +219,10 @@ export function CaseDetailDrawer({ guildId, caseRow, onOpenChange }: CaseDetailD
 
               <div>
                 <Label>Staff notes for this user</Label>
-                {notes.isLoading ? (
+                {caseSectionState(notes.isLoading, notes.error, notes.data) === 'loading' ? (
                   <Skeleton className="mt-2 h-16 w-full" />
+                ) : caseSectionState(notes.isLoading, notes.error, notes.data) === 'error' ? (
+                  <CaseSectionError onRetry={() => notes.refetch()} />
                 ) : (
                   <ul className="mt-2 space-y-1 text-sm">
                     {(notes.data?.items ?? []).length === 0 ? (
