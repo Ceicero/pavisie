@@ -294,7 +294,13 @@ async function deliverWelcomeGoodbye(params: {
   if (section.dm && params.fetchUser) {
     const user = await params.fetchUser();
     if (user) {
-      const result = await safeDm(user as never, payload as never);
+      // A string dmMessage replaces the DM body and uses the same template vars as the channel post.
+      // Null (the default) DMs that channel payload unchanged.
+      const dmPayload =
+        typeof section.dmMessage === 'string'
+          ? { content: renderTemplate(section.dmMessage, templateVarsFor(member, guild)) }
+          : payload;
+      const result = await safeDm(user as never, dmPayload as never);
       dmSent = result.sent;
     } else {
       dmSent = false;

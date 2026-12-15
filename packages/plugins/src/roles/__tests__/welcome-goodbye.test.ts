@@ -2,11 +2,13 @@ import type { Guild } from 'discord.js';
 import { describe, expect, it } from 'vitest';
 import type { CommandContext, ComponentContext } from '../../sdk';
 import { createTestContext } from '../../sdk/testing';
+import { command as goodbyeCommand } from '../commands/goodbye';
+import { command as welcomeCommand } from '../commands/welcome';
 import { buildSectionExecute } from '../commands/welcome-goodbye-shared';
 import { welcomeEmbedModalHandler } from '../components/embed-modal';
 import { formatEmbedColorHex, normalizeEmbedColor, normalizeStoredEmbed } from '../engine';
-import type { RolesConfig, WelcomeGoodbyeConfig } from '../manifest';
-import { renderWelcomeGoodbye } from '../service';
+import { configSchema, type RolesConfig, type WelcomeGoodbyeConfig } from '../manifest';
+import { deliverWelcomeGoodbye, renderWelcomeGoodbye } from '../service';
 
 const guild = { name: 'Pavisie', memberCount: 42 } as unknown as Guild;
 const member = { id: 'u1', user: { tag: 'alex', username: 'alex' } };
@@ -18,8 +20,117 @@ function welcomeSection(patch: Partial<WelcomeGoodbyeConfig>): WelcomeGoodbyeCon
     message: null,
     embed: null,
     dm: false,
+    dmMessage: null,
     ...patch,
   } as WelcomeGoodbyeConfig;
+}
+
+const PUBLIC_IMAGE = 'https://1.1.1.1/welcome.png';
+const PUBLIC_HTTP_IMAGE = 'http://8.8.8.8/banner.png';
+
+function subcommandOptionNames(data: { toJSON: () => unknown }, subcommand: string): string[] {
+  const json = data.toJSON() as {
+    options?: { name: string; options?: { name: string }[] }[];
+  };
+  const sub = json.options?.find((option) => option.name === subcommand);
+  return (sub?.options ?? []).map((option) => option.name);
+}
+
+async function submitWelcomeEmbed(fields: Record<string, string>) {
+  let saved: Partial<RolesConfig> | undefined;
+  const replies: { embeds?: { toJSON: () => { description?: string } }[] }[] = [];
+  const ctx = {
+    setConfig: (<T>(_guildId: string, patch: Partial<T>) => {
+      saved = patch as Partial<RolesConfig>;
+      return Promise.resolve(patch as T);
+    }) as never,
+    audit: async () => undefined,
+  };
+  const c = {
+    ctx,
+    guildId: 'g1',
+    interaction: {
+      user: { id: 'u1' },
+      fields: { getTextInputValue: (id: string) => fields[id] ?? '' },
+      reply: (payload: { embeds?: { toJSON: () => { description?: string } }[] }) => {
+        replies.push(payload);
+        return Promise.resolve(undefined);
+      },
+    },
+    config: () => Promise.resolve({ welcome: welcomeSection({}) }),
+  } as unknown as ComponentContext;
+
+  await welcomeEmbedModalHandler.handler(c);
+  return { saved, replies };
+}
+
+async function runSet(
+  section: 'welcome' | 'goodbye',
+  options: { message?: string | null; dm?: boolean | null; dm_message?: string | null },
+  current?: Partial<WelcomeGoodbyeConfig>,
+) {
+  let saved: Partial<RolesConfig> | undefined;
+  const replies: { embeds?: { toJSON: () => { description?: string } }[] }[] = [];
+  const ctx = {
+    setConfig: (<T>(_guildId: string, patch: Partial<T>) => {
+      saved = patch as Partial<RolesConfig>;
+      return Promise.resolve(patch as T);
+    }) as never,
+    audit: async () => undefined,
+  };
+  const c = {
+    ctx,
+    guildId: 'g1',
+    interaction: {
+      user: { id: 'u1' },
+      options: {
+        getSubcommand: () => 'set',
+        getChannel: () => null,
+        getString: (name: string) => {
+          if (name === 'message') return options.message ?? null;
+          if (name === 'dm_message') return options.dm_message ?? null;
+          return null;
+        },
+        getBoolean: (name: string) => (name === 'dm' ? (options.dm ?? null) : null),
+      },
+      reply: (payload: { embeds?: { toJSON: () => { description?: string } }[] }) => {
+        replies.push(payload);
+        return Promise.resolve(undefined);
+      },
+    },
+    config: () =>
+      Promise.resolve({
+        welcome: welcomeSection(section === 'welcome' ? (current ?? {}) : {}),
+        goodbye: welcomeSection(section === 'goodbye' ? (current ?? {}) : {}),
+      }),
+  } as unknown as CommandContext;
+
+  await buildSectionExecute(section)(c);
+  return { saved, replies };
+}
+
+async function captureDelivery(section: WelcomeGoodbyeConfig) {
+  const channelSends: unknown[] = [];
+  const dmSends: unknown[] = [];
+  const result = await deliverWelcomeGoodbye({
+    ctx: { logger: { warn: () => undefined } } as never,
+    guild,
+    channel: {
+      send: (payload: unknown) => {
+        channelSends.push(payload);
+        return Promise.resolve();
+      },
+    } as never,
+    member,
+    section,
+    fetchUser: async () => ({
+      send: (payload: unknown) => {
+        dmSends.push(payload);
+        return Promise.resolve();
+      },
+    }),
+  });
+  return { result, channelSends, dmSends };
 }
 
 describe('embed colour normalisation', () => {
@@ -176,5 +287,206 @@ describe('/welcome embed modal', () => {
     await buildSectionExecute('welcome')(c);
 
     expect(opened).toBe(true);
+  });
+
+  it('stores a public image URL and prefills it from embed.image.url', async () => {
+    const { saved } = await submitWelcomeEmbed({
+      title: 'Welcome!',
+      description: 'Hey {mention}',
+      color: '#5865f2',
+      footer: 'pavisie',
+      image: `  ${PUBLIC_IMAGE}  `,
+    });
+
+    expect(saved?.welcome?.embed).toEqual({
+      title: 'Welcome!',
+      description: 'Hey {mention}',
+      color: 0x5865f2,
+      footer: { text: 'pavisie' },
+      image: { url: PUBLIC_IMAGE },
+    });
+
+    type TextInputJson = { custom_id: string; value?: string };
+    const shown: TextInputJson[] = [];
+    const c = {
+      ctx: {},
+      guildId: 'g1',
+      interaction: {
+        user: { id: 'u1' },
+        options: { getSubcommand: () => 'embed' },
+        showModal: (modal: { toJSON: () => { components: { components: TextInputJson[] }[] } }) => {
+          for (const row of modal.toJSON().components) shown.push(row.components[0]);
+          return Promise.resolve(undefined);
+        },
+      },
+      config: () =>
+        Promise.resolve({
+          welcome: welcomeSection({
+            embed: saved?.welcome?.embed as Record<string, unknown>,
+          }),
+        }),
+    } as unknown as CommandContext;
+
+    await buildSectionExecute('welcome')(c);
+
+    const byId = Object.fromEntries(shown.map((input) => [input.custom_id, input.value]));
+    expect(byId.image).toBe(PUBLIC_IMAGE);
+    expect(shown.map((input) => input.custom_id)).toEqual([
+      'title',
+      'description',
+      'color',
+      'footer',
+      'image',
+    ]);
+  });
+
+  it('stores a public http image URL', async () => {
+    const { saved } = await submitWelcomeEmbed({
+      title: 'Welcome!',
+      image: PUBLIC_HTTP_IMAGE,
+    });
+
+    expect(saved?.welcome?.embed).toEqual({
+      title: 'Welcome!',
+      image: { url: PUBLIC_HTTP_IMAGE },
+    });
+  });
+
+  it('rejects an image URL that is not a public http(s) URL and does not save', async () => {
+    const { saved, replies } = await submitWelcomeEmbed({
+      title: 'Welcome!',
+      description: 'Hey',
+      image: 'https://127.0.0.1/secret.png',
+    });
+
+    expect(saved).toBeUndefined();
+    expect(replies[0]?.embeds?.[0]?.toJSON().description ?? '').toMatch(/image url/i);
+  });
+
+  it('omits the image when the field is blank', async () => {
+    const { saved } = await submitWelcomeEmbed({
+      title: 'Welcome!',
+      image: '   ',
+    });
+
+    expect(saved?.welcome?.embed).toEqual({ title: 'Welcome!' });
+  });
+});
+
+describe('welcome embed image rendering', () => {
+  it('keeps embed.image.url when the stored embed is rendered', () => {
+    const rendered = renderWelcomeGoodbye(
+      welcomeSection({
+        embed: {
+          title: 'Welcome {user}',
+          color: '#5865f2',
+          image: { url: PUBLIC_IMAGE },
+        },
+      }),
+      member,
+      guild,
+    );
+
+    expect(rendered?.embed).toEqual({
+      title: 'Welcome alex',
+      color: 0x5865f2,
+      image: { url: PUBLIC_IMAGE },
+    });
+    expect(
+      normalizeStoredEmbed({
+        title: 'Welcome alex',
+        color: '#5865f2',
+        image: { url: PUBLIC_IMAGE },
+      }),
+    ).toEqual({
+      title: 'Welcome alex',
+      color: 0x5865f2,
+      image: { url: PUBLIC_IMAGE },
+    });
+  });
+});
+
+describe('welcome dmMessage', () => {
+  it('defaults to null and rejects more than 2000 characters', () => {
+    expect(configSchema.parse({}).welcome.dmMessage).toBeNull();
+    expect(configSchema.parse({}).goodbye.dmMessage).toBeNull();
+    expect(configSchema.safeParse({ welcome: { dmMessage: 'hi {user}' } }).success).toBe(true);
+    expect(configSchema.safeParse({ welcome: { dmMessage: 'x'.repeat(2001) } }).success).toBe(false);
+  });
+
+  it('saves dm_message on /welcome set without changing the channel message', async () => {
+    const { saved } = await runSet(
+      'welcome',
+      { dm_message: 'Hey {mention}, welcome to {server}' },
+      { message: 'Hello {user}', dm: true },
+    );
+
+    expect(saved?.welcome).toMatchObject({
+      enabled: true,
+      message: 'Hello {user}',
+      dm: true,
+      dmMessage: 'Hey {mention}, welcome to {server}',
+    });
+  });
+
+  it('clears dmMessage when /welcome set is given an empty dm_message', async () => {
+    const { saved } = await runSet(
+      'welcome',
+      { dm_message: '   ' },
+      { message: 'Hello {user}', dmMessage: 'old' },
+    );
+
+    expect(saved?.welcome).toMatchObject({
+      message: 'Hello {user}',
+      dmMessage: null,
+    });
+  });
+
+  it('DMs the rendered dmMessage and leaves the channel post unchanged', async () => {
+    const { channelSends, dmSends } = await captureDelivery(
+      welcomeSection({
+        message: 'Hello {user}',
+        dm: true,
+        dmMessage: 'Hey {mention}, welcome to {server} ({memberCount})',
+        embed: { title: 'Welcome {user}', image: { url: PUBLIC_IMAGE } },
+      }),
+    );
+
+    expect(channelSends).toEqual([
+      {
+        content: 'Hello alex',
+        embeds: [{ title: 'Welcome alex', image: { url: PUBLIC_IMAGE } }],
+      },
+    ]);
+    expect(dmSends).toEqual([{ content: 'Hey <@u1>, welcome to Pavisie (42)' }]);
+  });
+
+  it('DMs the same payload as the channel post when dmMessage is null', async () => {
+    const { channelSends, dmSends } = await captureDelivery(
+      welcomeSection({
+        message: 'Hello {user}',
+        dm: true,
+        dmMessage: null,
+        embed: { title: 'Welcome {user}', image: { url: PUBLIC_IMAGE } },
+      }),
+    );
+
+    expect(channelSends).toHaveLength(1);
+    expect(dmSends).toEqual(channelSends);
+  });
+
+  it('adds dm_message to /welcome set and not to /goodbye set', () => {
+    expect(subcommandOptionNames(welcomeCommand.data, 'set')).toContain('dm_message');
+    expect(subcommandOptionNames(goodbyeCommand.data, 'set')).not.toContain('dm_message');
+    expect(subcommandOptionNames(goodbyeCommand.data, 'set')).toEqual(
+      expect.arrayContaining(['channel', 'message', 'dm']),
+    );
+  });
+
+  it('does not store dm_message from /goodbye set', async () => {
+    const { saved } = await runSet('goodbye', { message: 'Bye {user}', dm_message: 'should not save' });
+
+    expect(saved?.goodbye).toMatchObject({ message: 'Bye {user}', dmMessage: null });
+    expect(saved?.goodbye?.dmMessage).not.toBe('should not save');
   });
 });

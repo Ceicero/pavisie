@@ -1,5 +1,5 @@
 import type { ModalSubmitInteraction } from 'discord.js';
-import { AuditAction } from '@pavisie/core';
+import { AuditAction, SsrfError, assertPublicHttpUrl } from '@pavisie/core';
 import { errorEmbed, successEmbed, type ComponentHandler } from '../../sdk';
 import { normalizeEmbedColor } from '../engine';
 import type { RolesConfig } from '../manifest';
@@ -17,6 +17,7 @@ function buildEmbedModalHandler(section: 'welcome' | 'goodbye'): ComponentHandle
       const description = interaction.fields.getTextInputValue('description') || undefined;
       const color = interaction.fields.getTextInputValue('color') || undefined;
       const footer = interaction.fields.getTextInputValue('footer') || undefined;
+      const image = interaction.fields.getTextInputValue('image').trim();
 
       if (color && !HEX_COLOR_PATTERN.test(color)) {
         await interaction.reply({
@@ -24,6 +25,21 @@ function buildEmbedModalHandler(section: 'welcome' | 'goodbye'): ComponentHandle
           ephemeral: true,
         });
         return;
+      }
+
+      if (image) {
+        try {
+          // The utility embed builder's public-URL check. allowHttp accepts http as well as https;
+          // private, loopback, and non-http targets are still rejected.
+          await assertPublicHttpUrl(image, { allowHttp: true });
+        } catch (err) {
+          const message = err instanceof SsrfError ? err.message : 'That image URL is not allowed.';
+          await interaction.reply({
+            embeds: [errorEmbed(`Image URL rejected: ${message}`)],
+            ephemeral: true,
+          });
+          return;
+        }
       }
 
       if (!title && !description) {
@@ -43,6 +59,7 @@ function buildEmbedModalHandler(section: 'welcome' | 'goodbye'): ComponentHandle
         ...(description ? { description } : {}),
         ...(colorInt !== undefined ? { color: colorInt } : {}),
         ...(footer ? { footer: { text: footer } } : {}),
+        ...(image ? { image: { url: image } } : {}),
       };
 
       await c.ctx.setConfig<RolesConfig>(
