@@ -76,6 +76,22 @@ export interface ExportCasesResult {
 }
 
 /** Cross-plugin moderation actions, registered by the `moderation` plugin in `onLoad`. */
+/** The lease handed to a `withBanLease` callback. */
+export interface BanLeaseHandle {
+  readonly held: boolean;
+  renew(): Promise<boolean>;
+}
+
+/** What `settleBanLease` needs to finish a ban whose lease may have lapsed. */
+export interface BanLeaseSettleOptions<T> {
+  guildId: string;
+  targetId: string;
+  reapply: () => Promise<unknown>;
+  isBanned: () => Promise<boolean | null>;
+  sinceCaseNumber: number;
+  record: () => Promise<T>;
+}
+
 export interface ModerationService {
   createCase(input: CreateModerationCaseInput): Promise<ModerationCase>;
   warn(input: WarnInput): Promise<ModerationCase>;
@@ -93,6 +109,12 @@ export interface ModerationService {
    * must do both inside this, so a temp-ban expiry cannot run between them and lift the new ban. Waits up to
    * `waitMs` (default 0) for the lease, then throws a retryable `ban_lease_busy` error.
    */
+  /**
+   * After a Discord ban applied under `lease`: confirms the lease is still held and records the case, or, if the lease
+   * lapsed, re-applies the ban (unless the member was unbanned meanwhile) and then records it. Never throws for a
+   * lease or Discord failure; the case is always recorded. Optional so older fakes need not provide it.
+   */
+  settleBanLease?<T>(lease: BanLeaseHandle, options: BanLeaseSettleOptions<T>): Promise<T>;
   withBanLease<T>(
     guildId: string,
     userId: string,

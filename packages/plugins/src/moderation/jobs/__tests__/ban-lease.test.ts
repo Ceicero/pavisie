@@ -43,6 +43,8 @@ function buildWorld(
     onCreate?: (callIndex: number) => Promise<void>;
     onRemove?: () => void | Promise<void>;
     onFindFirst?: () => Promise<void>;
+    /** Discord error code `bans.fetch` rejects with; default: resolves while the member is banned, else 10026. */
+    fetchErrorCode?: number;
   } = {},
 ) {
   const cases: CaseRow[] = [
@@ -66,6 +68,7 @@ function buildWorld(
   const createCalls: string[] = [];
   const createOptions: Array<{ reason?: string; deleteMessageSeconds?: number }> = [];
   let nextId = 1;
+  const fetchCalls: string[] = [];
 
   const matches = (row: CaseRow, where: any): boolean =>
     Object.entries(where).every(([key, cond]) => {
@@ -86,6 +89,7 @@ function buildWorld(
       await hooks.onFindFirst?.();
       return cases.find((c) => matches(c, where)) ?? null;
     },
+    findMany: async ({ where }: any) => cases.filter((c) => matches(c, where)),
     update: async ({ where, data }: any) => {
       const row = cases.find((c) => c.id === where.id);
       if (row) Object.assign(row, data);
@@ -126,6 +130,14 @@ function buildWorld(
         banned.add(id);
         await hooks.onCreate?.(callIndex);
       },
+      fetch: async (id: string) => {
+        fetchCalls.push(id);
+        if (hooks.fetchErrorCode !== undefined) {
+          throw Object.assign(new Error('fetch failed'), { code: hooks.fetchErrorCode });
+        }
+        if (!banned.has(id)) throw Object.assign(new Error('Unknown Ban'), { code: 10026 });
+        return { user: { id } };
+      },
       remove: async (id: string) => {
         removeCalls.push(id);
         banned.delete(id);
@@ -149,7 +161,7 @@ function buildWorld(
       source: 'BOT',
       dmUser: false,
     });
-  return { ctx, service, cases, banned, removeCalls, createCalls, createOptions, permanentBan };
+  return { ctx, service, cases, banned, removeCalls, createCalls, createOptions, fetchCalls, permanentBan };
 }
 
 beforeEach(async () => {
@@ -401,6 +413,8 @@ describe('ban lease — ban() renews its lease before recording the case', () =>
         setTimeout(() => {
           order.push('expiry-unban');
           world.banned.delete(TARGET_ID);
+          // The real expiry records its unban as a SYSTEM UNBAN case.
+          addCase(world, 'UNBAN', 'SYSTEM', 8);
           void world.ctx.redis.del(LEASE_KEY);
         }, 300);
       },
@@ -510,4 +524,217 @@ describe('ban lease — ban() renews its lease before recording the case', () =>
     expect(warnSpy).toHaveBeenCalled();
     expect(await world.ctx.redis.get(LEASE_KEY)).toBeNull();
   });
+});
+
+type World = ReturnType<typeof buildWorld>;
+
+/** Adds a case row as if another actor had recorded it. */
+function addCase(world: World, type: string, source: string, caseNumber: number) {
+  world.cases.push({
+    id: `case-other-${caseNumber}`,
+    guildId: GUILD_ID,
+    caseNumber,
+    type,
+    targetId: TARGET_ID,
+    moderatorId: 'mod-9',
+    reason: null,
+    expiresAt: null,
+    expiredAt: null,
+    deletedAt: null,
+    durationMs: null,
+    metadata: null,
+    source,
+  });
+}
+
+const lapseOnFirstCreate = async (world: World, callIndex: number) => {
+  if (callIndex === 0) await world.ctx.redis.del(LEASE_KEY);
+};
+
+const newCases = (world: World, type: string) =>
+  world.cases.filter((c) => c.id.startsWith('case-new-') && c.type === type);
+
+describe('ban lease — fail-open acquire and re-apply checks', () => {
+  it('records the case and throws nothing when Redis fails while taking the lease (fail-open)', async () => {
+    const world = buildWorld();
+    vi.spyOn(world.ctx.redis, 'set').mockRejectedValue(new Error('redis down'));
+    const warnSpy = vi.spyOn(world.ctx.logger, 'warn');
+
+    const row = await world.permanentBan();
+
+    expect(row.type).toBe('BAN');
+    expect(world.createCalls).toEqual([TARGET_ID]);
+    expect(newCases(world, 'BAN')).toHaveLength(1);
+    expect(warnSpy).toHaveBeenCalled();
+  });
+
+  it('does not re-apply when a moderator unbanned the member during the lapse', async () => {
+    const world: World = buildWorld({
+      onCreate: async (callIndex) => {
+        if (callIndex !== 0) return;
+        await lapseOnFirstCreate(world, callIndex);
+        // A moderator unbans by hand: Discord lifts the ban and an UNBAN case is recorded.
+        world.banned.delete(TARGET_ID);
+        addCase(world, 'UNBAN', 'BOT', 8);
+      },
+    });
+    const warnSpy = vi.spyOn(world.ctx.logger, 'warn');
+
+    const row = await world.permanentBan();
+
+    expect(row.type).toBe('BAN');
+    expect(world.createCalls).toHaveLength(1);
+    expect(world.banned.has(TARGET_ID)).toBe(false);
+    expect(newCases(world, 'BAN')).toHaveLength(1);
+    expect(warnSpy).toHaveBeenCalled();
+    expect(await world.ctx.redis.get(LEASE_KEY)).toBeNull();
+  });
+
+  it('does not re-apply when the member is no longer banned and no automatic expiry lifted it', async () => {
+    const world: World = buildWorld({
+      onCreate: async (callIndex) => {
+        if (callIndex !== 0) return;
+        await lapseOnFirstCreate(world, callIndex);
+        // Unbanned outside the bot: no UNBAN case exists.
+        world.banned.delete(TARGET_ID);
+      },
+    });
+
+    await world.permanentBan();
+
+    expect(world.createCalls).toHaveLength(1);
+    expect(world.banned.has(TARGET_ID)).toBe(false);
+    expect(world.fetchCalls).toEqual([TARGET_ID]);
+    expect(newCases(world, 'BAN')).toHaveLength(1);
+  });
+
+  it('still re-applies when the automatic expiry lifted the ban (its unban is recorded as SYSTEM)', async () => {
+    const world: World = buildWorld({
+      onCreate: async (callIndex) => {
+        if (callIndex !== 0) return;
+        await lapseOnFirstCreate(world, callIndex);
+        world.banned.delete(TARGET_ID);
+        addCase(world, 'UNBAN', 'SYSTEM', 8);
+      },
+    });
+
+    await world.permanentBan();
+
+    expect(world.createCalls).toHaveLength(2);
+    expect(world.banned.has(TARGET_ID)).toBe(true);
+  });
+
+  it('re-applies and logs a warning when the ban lookup fails for a reason other than "not banned"', async () => {
+    const world: World = buildWorld({
+      fetchErrorCode: 50013,
+      onCreate: async (callIndex) => {
+        if (callIndex === 0) await world.ctx.redis.del(LEASE_KEY);
+      },
+    });
+    const warnSpy = vi.spyOn(world.ctx.logger, 'warn');
+
+    const row = await world.permanentBan();
+
+    expect(row.type).toBe('BAN');
+    expect(world.createCalls).toHaveLength(2);
+    expect(warnSpy).toHaveBeenCalled();
+    expect(newCases(world, 'BAN')).toHaveLength(1);
+  });
+});
+
+describe('ban lease — softban renews its lease', () => {
+  const softban = (world: World) =>
+    world.service.softban({
+      guildId: GUILD_ID,
+      targetId: TARGET_ID,
+      moderatorId: 'mod-2',
+      source: 'BOT',
+      dmUser: false,
+    });
+
+  it('runs the cleanup unban and records a SOFTBAN when the lease is still held', async () => {
+    const world = buildWorld();
+    const row = await softban(world);
+    expect(row.type).toBe('SOFTBAN');
+    expect(world.removeCalls).toEqual([TARGET_ID]);
+    expect(world.banned.has(TARGET_ID)).toBe(false);
+  });
+
+  it('runs the cleanup unban when the lease lapsed and no newer ban was recorded', async () => {
+    const world: World = buildWorld({ onCreate: async (i) => lapseOnFirstCreate(world, i) });
+    const row = await softban(world);
+    expect(row.type).toBe('SOFTBAN');
+    expect(world.removeCalls).toEqual([TARGET_ID]);
+    expect(world.banned.has(TARGET_ID)).toBe(false);
+    expect(newCases(world, 'SOFTBAN')).toHaveLength(1);
+    expect(await world.ctx.redis.get(LEASE_KEY)).toBeNull();
+  });
+
+  it('keeps a newer ban in place instead of lifting it with the cleanup unban when the lease lapsed', async () => {
+    const world: World = buildWorld({
+      onCreate: async (i) => {
+        if (i !== 0) return;
+        await lapseOnFirstCreate(world, i);
+        // Another moderator's ban lands and is recorded while the lease is lapsed.
+        addCase(world, 'BAN', 'BOT', 8);
+      },
+    });
+    const warnSpy = vi.spyOn(world.ctx.logger, 'warn');
+
+    const err = await softban(world).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(Error);
+    expect(world.removeCalls).toEqual([]);
+    expect(world.banned.has(TARGET_ID)).toBe(true);
+    expect(newCases(world, 'SOFTBAN')).toHaveLength(1);
+    expect(warnSpy).toHaveBeenCalled();
+    const message = (err as Error).message;
+    expect(message).toMatch(/remain banned/);
+    expect(message).not.toMatch(/lease|ban_lease_busy|ban_lease_lost/i);
+    expect(await world.ctx.redis.get(LEASE_KEY)).toBeNull();
+  });
+
+  it('still runs the cleanup unban and records the SOFTBAN when the renew call errors', async () => {
+    const world = buildWorld();
+    const realEval = world.ctx.redis.eval.bind(world.ctx.redis) as (...args: unknown[]) => Promise<unknown>;
+    vi.spyOn(world.ctx.redis, 'eval').mockImplementation(((...args: unknown[]) =>
+      typeof args[0] === 'string' && args[0].includes('PEXPIRE')
+        ? Promise.reject(new Error('redis down'))
+        : realEval(...args)) as never);
+
+    const row = await softban(world);
+
+    expect(row.type).toBe('SOFTBAN');
+    expect(world.removeCalls).toEqual([TARGET_ID]);
+    expect(newCases(world, 'SOFTBAN')).toHaveLength(1);
+  });
+
+  it('records the SOFTBAN when Redis fails while taking the lease (fail-open)', async () => {
+    const world = buildWorld();
+    vi.spyOn(world.ctx.redis, 'set').mockRejectedValue(new Error('redis down'));
+    const row = await softban(world);
+    expect(row.type).toBe('SOFTBAN');
+    expect(world.removeCalls).toEqual([TARGET_ID]);
+  });
+});
+
+describe('ban lease — user-facing messages', () => {
+  it('never mention leases or internal codes', async () => {
+    const world: World = buildWorld({
+      onCreate: async (i) => {
+        if (i !== 0) return;
+        await lapseOnFirstCreate(world, i);
+        addCase(world, 'BAN', 'BOT', 8);
+      },
+    });
+    const messages: string[] = [];
+    await world.service
+      .softban({ guildId: GUILD_ID, targetId: TARGET_ID, moderatorId: 'm', source: 'BOT', dmUser: false })
+      .catch((e: Error) => messages.push(e.message));
+    // A busy lease on a ban attempt.
+    await world.ctx.redis.set(LEASE_KEY, 'other-holder', 'PX', 60_000);
+    await world.permanentBan().catch((e: Error) => messages.push(e.message));
+    expect(messages.length).toBeGreaterThan(0);
+    for (const m of messages) expect(m).not.toMatch(/lease|ban_lease_busy|ban_lease_lost/i);
+  }, 15_000);
 });
