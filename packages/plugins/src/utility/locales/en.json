@@ -16,7 +16,8 @@
     "missingPermission": "I'm missing permission to send in {channel}. I need View Channel, Send Messages, and Embed Links there.",
     "channelGone": "That channel was deleted. Pick another channel.",
     "sendFailed": "I couldn't send the embed to {channel}. Please try again in a moment.",
-    "sent": "Sent to {channel}."
+    "sent": "Sent to {channel}.",
+    "variables": "You can use {user}, {user.tag}, {user.id}, {server}, {memberCount}, and {mention} in the title, description, and footer."
   },
   "afk": {
     "disabled": "AFK status is disabled in this server.",

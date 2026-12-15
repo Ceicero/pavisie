@@ -11,9 +11,14 @@ import {
   type ButtonInteraction,
   type ChannelSelectMenuInteraction,
   type EmbedBuilder,
+  type Guild,
+  type MessageMentionOptions,
   type ModalSubmitInteraction,
+  type User,
 } from 'discord.js';
-import { assertPublicHttpUrl, SsrfError } from '@pavisie/core';
+import { assertPublicHttpUrl, EMBED_LIMITS, sanitizeEmbedText, SsrfError, truncate } from '@pavisie/core';
+import { tagTemplateVars } from '../../community/tags';
+import { renderTemplate, type TemplateVars } from '../../roles/engine';
 import {
   assertBotPermissions,
   brandEmbed,
@@ -34,6 +39,46 @@ import {
 } from '../embed-payload';
 
 const PENDING_TTL_SECONDS = 600;
+
+/** No user, role, or everyone pings. `{mention}` still renders; this is what stops it from notifying anyone. */
+const BLOCK_ALL_PINGS: MessageMentionOptions = { parse: [] };
+
+/** Stands in for the invoker's own `{mention}` while `sanitizeEmbedText` strips every other mention. */
+const MENTION_SENTINEL = '\uE000pavisie-mention\uE001';
+
+/**
+ * Fills `{user}`, `{user.tag}`, `{user.id}`, `{server}`, `{memberCount}`, and `{mention}` for the person
+ * running the command. The stored draft is left untouched so Edit still shows the tokens; this runs only
+ * when building the preview or the message that is sent. Unknown tokens stay literal. Mention-stripping and
+ * truncation run on the rendered text, so a username or server name cannot smuggle `@everyone` or exceed
+ * Discord's limits. The invoker's own `{mention}` is kept as a real mention.
+ */
+function renderForDelivery(payload: EmbedBuilderPayload, user: User, guild: Guild): EmbedBuilderPayload {
+  const vars = tagTemplateVars(user, guild);
+  return {
+    ...payload,
+    title: renderField(payload.title, vars, EMBED_LIMITS.title),
+    description: renderField(payload.description, vars, EMBED_LIMITS.description),
+    footer: renderField(payload.footer, vars, EMBED_LIMITS.footer),
+  };
+}
+
+function renderField(template: string | undefined, vars: TemplateVars, max: number): string | undefined {
+  if (!template) return undefined;
+  const rendered = renderTemplate(template, vars);
+  const ownMention = /\{mention\}/.test(template) ? String(vars.mention) : undefined;
+  const shielded =
+    ownMention === undefined
+      ? rendered
+      : rendered.replace(/<@[!&]?\d+>|@everyone|@here/g, (match) =>
+          match === ownMention ? MENTION_SENTINEL : match,
+        );
+  const stripped = sanitizeEmbedText(shielded, Number.MAX_SAFE_INTEGER);
+  const restored = ownMention === undefined ? stripped : stripped.split(MENTION_SENTINEL).join(ownMention);
+  const trimmed = restored.trim();
+  if (!trimmed) return undefined;
+  return truncate(trimmed, max);
+}
 
 function buildPreviewEmbed(payload: EmbedBuilderPayload): EmbedBuilder {
   const embed = brandEmbed();
@@ -109,11 +154,26 @@ async function finishModalSubmit(
   const pendingStore = new PendingStore(c.ctx.redis);
   const pendingId = await pendingStore.put(payload, PENDING_TTL_SECONDS);
 
-  await interaction.reply({
-    embeds: [buildPreviewEmbed(payload)],
+  await interaction.reply(
+    previewMessage(c, ownerId, pendingId, payload, interaction.user, interaction.guild),
+  );
+}
+
+function previewMessage(
+  c: ComponentContext,
+  ownerId: string,
+  pendingId: string,
+  payload: EmbedBuilderPayload,
+  user: User,
+  guild: Guild,
+) {
+  return {
+    content: c.t('embed.variables'),
+    embeds: [buildPreviewEmbed(renderForDelivery(payload, user, guild))],
     components: buildPreviewComponents(ownerId, pendingId),
+    allowedMentions: BLOCK_ALL_PINGS,
     ephemeral: true,
-  });
+  };
 }
 
 const createOrEditModalHandler: ComponentHandler = {
@@ -163,11 +223,9 @@ const importModalHandler: ComponentHandler = {
     const pendingStore = new PendingStore(c.ctx.redis);
     const pendingId = await pendingStore.put(payload, PENDING_TTL_SECONDS);
 
-    await interaction.reply({
-      embeds: [buildPreviewEmbed(payload)],
-      components: buildPreviewComponents(ownerId as string, pendingId),
-      ephemeral: true,
-    });
+    await interaction.reply(
+      previewMessage(c, ownerId as string, pendingId, payload, interaction.user, interaction.guild),
+    );
   },
 };
 
@@ -235,7 +293,7 @@ const channelSelectHandler: ComponentHandler = {
       return;
     }
 
-    const embed = buildPreviewEmbed(payload);
+    const embed = buildPreviewEmbed(renderForDelivery(payload, interaction.user, interaction.guild));
     const channelId = interaction.values[0];
     const channel = await interaction.guild.channels.fetch(channelId).catch(() => null);
 
@@ -244,6 +302,7 @@ const channelSelectHandler: ComponentHandler = {
         content: 'That channel is not a text channel I can send to.',
         embeds: [embed],
         components: interaction.message.components,
+        allowedMentions: BLOCK_ALL_PINGS,
       });
       return;
     }
@@ -259,17 +318,23 @@ const channelSelectHandler: ComponentHandler = {
         content: `I'm missing permissions to send in <#${channelId}>.`,
         embeds: [embed],
         components: interaction.message.components,
+        allowedMentions: BLOCK_ALL_PINGS,
       });
       return;
     }
 
-    await channel.send({ embeds: [embed] });
+    await channel.send({ embeds: [embed], allowedMentions: BLOCK_ALL_PINGS });
     c.ctx.logger.info(
       { guildId: c.guildId, channelId, userId: interaction.user.id },
       'utility: embed builder sent a message',
     );
 
-    await interaction.update({ content: `Sent to <#${channelId}>.`, embeds: [embed], components: [] });
+    await interaction.update({
+      content: `Sent to <#${channelId}>.`,
+      embeds: [embed],
+      components: [],
+      allowedMentions: BLOCK_ALL_PINGS,
+    });
   },
 };
 
