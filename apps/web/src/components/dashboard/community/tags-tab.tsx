@@ -35,6 +35,7 @@ import { useCommunityTags, useCreateTag, useDeleteTag, useUpdateTag } from '@/li
 import { ConfirmDialog } from '../confirm-dialog';
 import { DataTable, type DataTableColumn } from '../data-table';
 import { MultiChannelPicker } from '../engagement/multi-channel-picker';
+import { TagCooldownCard } from './tag-cooldown-card';
 
 const TRIGGER_MODE_LABEL: Record<TagTriggerModeDto, string> = {
   NONE: 'Off',
@@ -462,6 +463,8 @@ export function TagsTab({ guildId }: { guildId: string }) {
   ];
 
   return (
+    <div className="space-y-4">
+    <TagCooldownCard guildId={guildId} />
     <Card>
       <CardContent className="space-y-4 p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -511,5 +514,6 @@ export function TagsTab({ guildId }: { guildId: string }) {
         onConfirm={confirmDelete}
       />
     </Card>
+    </div>
   );
 }
