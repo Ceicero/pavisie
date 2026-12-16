@@ -556,6 +556,10 @@ describe('enforcer: dashboard writes are audited in one transaction', () => {
     });
     expect(res.statusCode).toBe(c.status);
     expect(flow(prismaCalls as Call[], c.write)).toEqual([`${c.write}:true`, 'auditLog.create:true']);
+    if (c.method === 'DELETE') {
+      const write = prismaCalls.find((p) => `${p.model}.${p.method}` === c.write);
+      expect((write?.args[0] as { data: { deletedAt?: unknown } }).data.deletedAt).toBeInstanceOf(Date);
+    }
     await app.close();
   });
 
