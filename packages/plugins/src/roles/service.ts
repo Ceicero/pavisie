@@ -272,13 +272,17 @@ async function deliverWelcomeGoodbye(params: {
   fetchUser?: () => Promise<{ send: (payload: never) => Promise<unknown> } | null>;
 }): Promise<{ sent: boolean; dmSent?: boolean }> {
   const { ctx, guild, channel, member, section } = params;
-  const rendered = renderWelcomeGoodbye(section, member, guild);
-  if (!rendered) return { sent: false };
+  // A disabled section sends nothing, including a DM. `renderWelcomeGoodbye` also returns null when the section
+  // is enabled but has no channel message or embed — that preview-null case can still carry a DM-only `dmMessage`.
+  if (!section.enabled) return { sent: false };
 
-  const payload = { content: rendered.content, embeds: rendered.embed ? [rendered.embed] : [] };
+  const rendered = renderWelcomeGoodbye(section, member, guild);
+  const payload = rendered
+    ? { content: rendered.content, embeds: rendered.embed ? [rendered.embed] : [] }
+    : undefined;
   let sent = false;
 
-  if (channel && 'send' in channel) {
+  if (payload && channel && 'send' in channel) {
     try {
       await (channel as TextBasedChannel & { send: (p: unknown) => Promise<unknown> }).send(payload);
       sent = true;
@@ -291,19 +295,24 @@ async function deliverWelcomeGoodbye(params: {
   }
 
   let dmSent: boolean | undefined;
+  // DMs stay behind the same `dm` + `fetchUser` gate. A string `dmMessage` is the DM body; otherwise the DM is
+  // the channel payload. With neither, skip the user fetch so `dmSent` stays unset instead of looking failed.
   if (section.dm && params.fetchUser) {
-    const user = await params.fetchUser();
-    if (user) {
-      // A string dmMessage replaces the DM body and uses the same template vars as the channel post.
-      // Null (the default) DMs that channel payload unchanged.
-      const dmPayload =
-        typeof section.dmMessage === 'string'
-          ? { content: renderTemplate(section.dmMessage, templateVarsFor(member, guild)) }
-          : payload;
-      const result = await safeDm(user as never, dmPayload as never);
-      dmSent = result.sent;
-    } else {
-      dmSent = false;
+    const dmMessage = section.dmMessage;
+    if (typeof dmMessage === 'string' || payload) {
+      const user = await params.fetchUser();
+      if (user) {
+        // A string dmMessage replaces the DM body and uses the same template vars as the channel post.
+        // Null (the default) DMs that channel payload unchanged.
+        const dmPayload =
+          typeof dmMessage === 'string'
+            ? { content: renderTemplate(dmMessage, templateVarsFor(member, guild)) }
+            : payload;
+        const result = await safeDm(user as never, dmPayload as never);
+        dmSent = result.sent;
+      } else {
+        dmSent = false;
+      }
     }
   }
 
