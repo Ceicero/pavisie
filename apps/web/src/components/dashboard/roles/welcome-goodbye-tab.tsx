@@ -29,6 +29,88 @@ import { DiscordChannelSelect } from '../discord-selects';
 import { ErrorState } from '../error-state';
 import { ApiClientError } from '@/lib/dashboard/api';
 
+export const IMAGE_URL_NOT_ALLOWED = 'That image URL is not allowed.';
+
+/** Reads `embed.image.url` from a stored welcome/goodbye embed. Returns '' when there is no usable image URL. */
+export function welcomeEmbedImageUrl(embed: Record<string, unknown> | null | undefined): string {
+  const image = embed?.image;
+  if (!image || typeof image !== 'object') return '';
+  const url = (image as { url?: unknown }).url;
+  return typeof url === 'string' ? url : '';
+}
+
+function isPrivateIpv4(host: string): boolean {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+  if (!m) return false;
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168)
+  );
+}
+
+/**
+ * Client-side check for the embed image URL: blank is allowed (no image); otherwise it must be an http(s) URL
+ * whose host is not localhost, a private/loopback IP, or a bare hostname. The bot still runs its own public-URL
+ * check when the image is set from Discord.
+ */
+export function isAllowedImageUrl(raw: string): boolean {
+  const value = raw.trim();
+  if (value === '') return true;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
+  const host = url.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return false;
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+    return false;
+  }
+  if (isPrivateIpv4(host)) return false;
+  if (host === '::1' || host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80')) return false;
+  if (!host.includes('.') && !host.includes(':')) return false;
+  return true;
+}
+
+/**
+ * Builds the embed to save from the editor fields, keeping any other stored embed keys. The image is written as
+ * `image: { url }`, or removed when the field is cleared. Returns null when nothing is set.
+ */
+export function buildWelcomeEmbed(args: {
+  existing: Record<string, unknown> | null | undefined;
+  title: string;
+  description: string;
+  color: string;
+  footer: string;
+  imageUrl: string;
+}): Record<string, unknown> | null {
+  const { existing, title, description, color, footer } = args;
+  const imageUrl = args.imageUrl.trim();
+  const rest: Record<string, unknown> = { ...(existing ?? {}) };
+  delete rest.title;
+  delete rest.description;
+  delete rest.color;
+  delete rest.footer;
+  delete rest.image;
+  const hasContent = Boolean(title || description || imageUrl);
+  if (!hasContent && Object.keys(rest).length === 0) return null;
+  return {
+    ...rest,
+    ...(title ? { title } : {}),
+    ...(description ? { description } : {}),
+    color,
+    ...(footer ? { footer: { text: footer } } : {}),
+    ...(imageUrl ? { image: { url: imageUrl } } : {}),
+  };
+}
+
 const VARS_HINT = 'Vars: {user} {user.tag} {user.id} {server} {memberCount} {mention}';
 
 interface SectionEditorProps {
@@ -61,6 +143,7 @@ function SectionEditor({
   const [embedDescription, setEmbedDescription] = React.useState('');
   const [embedColor, setEmbedColor] = React.useState('#e5e5e5');
   const [embedFooter, setEmbedFooter] = React.useState('');
+  const [embedImage, setEmbedImage] = React.useState('');
 
   React.useEffect(() => {
     if (!data) return;
@@ -75,12 +158,14 @@ function SectionEditor({
     setEmbedDescription(embed.description ?? '');
     setEmbedColor(embed.color ?? '#e5e5e5');
     setEmbedFooter(embed.footer?.text ?? '');
+    setEmbedImage(welcomeEmbedImageUrl(data.embed));
   }, [data]);
 
   if (error) return <ErrorState error={error} onRetry={onRetry} />;
   if (isLoading || !draft) return <Skeleton className="h-72 w-full" />;
 
-  const hasEmbed = Boolean(embedTitle || embedDescription);
+  const hasEmbed = Boolean(embedTitle || embedDescription || embedImage.trim());
+  const imageInvalid = !isAllowedImageUrl(embedImage);
   const previewVars = {
     user: 'ExampleUser',
     'user.tag': 'ExampleUser',
@@ -96,14 +181,14 @@ function SectionEditor({
       channelId: draft!.channelId,
       message: draft!.message,
       dm: draft!.dm,
-      embed: hasEmbed
-        ? {
-            ...(embedTitle ? { title: embedTitle } : {}),
-            ...(embedDescription ? { description: embedDescription } : {}),
-            color: embedColor,
-            ...(embedFooter ? { footer: { text: embedFooter } } : {}),
-          }
-        : null,
+      embed: buildWelcomeEmbed({
+        existing: draft!.embed,
+        title: embedTitle,
+        description: embedDescription,
+        color: embedColor,
+        footer: embedFooter,
+        imageUrl: embedImage,
+      }),
     });
   }
 
@@ -175,13 +260,23 @@ function SectionEditor({
                 <Input value={embedFooter} onChange={(e) => setEmbedFooter(e.target.value)} maxLength={256} />
               </FormField>
             </div>
+            <FormField
+              label="Image URL"
+              hint="Public http(s) URL"
+              error={imageInvalid ? IMAGE_URL_NOT_ALLOWED : undefined}
+            >
+              <Input
+                value={embedImage}
+                onChange={(e) => setEmbedImage(e.target.value)}
+              />
+            </FormField>
           </div>
 
           <div className="flex justify-end gap-2">
             <Button variant="outline" onClick={() => onTest(draft.channelId ?? undefined)} disabled={testing}>
               {testing ? 'Sending…' : 'Send test'}
             </Button>
-            <Button onClick={handleSave} disabled={saving}>
+            <Button onClick={handleSave} disabled={saving || imageInvalid}>
               {saving ? 'Saving…' : 'Save changes'}
             </Button>
           </div>
@@ -202,6 +297,7 @@ function SectionEditor({
                     description: embedDescription ? renderVars(embedDescription) : undefined,
                     color: embedColor,
                     footer: embedFooter ? { text: embedFooter } : undefined,
+                    imageUrl: embedImage.trim() && !imageInvalid ? embedImage.trim() : undefined,
                   }
                 : { description: '_Nothing configured yet._' }
             }
