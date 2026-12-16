@@ -718,6 +718,107 @@ describe('ban lease — softban renews its lease', () => {
   });
 });
 
+describe('ban lease — a moderator unban takes the lease', () => {
+  const unban = (world: World) =>
+    world.service.unban({
+      guildId: GUILD_ID,
+      targetId: TARGET_ID,
+      moderatorId: 'mod-2',
+      reason: 'appeal',
+      source: 'BOT',
+    });
+
+  it('runs only after an in-flight ban() has written its BAN case, so that case ends up closed', async () => {
+    // ban() has applied the Discord ban but not yet recorded its case; the unban arrives in exactly that gap.
+    let openGate!: () => void;
+    const gate = new Promise<void>((resolve) => (openGate = resolve));
+    let banStarted!: () => void;
+    const created = new Promise<void>((resolve) => (banStarted = resolve));
+    const world: World = buildWorld({
+      onCreate: async () => {
+        banStarted();
+        await gate;
+      },
+    });
+
+    const banPromise = world.permanentBan();
+    await created;
+    const unbanPromise = unban(world);
+    // The unban must be waiting on the lease, not touching Discord.
+    await sleep(100);
+    expect(world.removeCalls).toEqual([]);
+    expect(newCases(world, 'UNBAN')).toHaveLength(0);
+
+    openGate();
+    await banPromise;
+    await unbanPromise;
+
+    expect(world.removeCalls).toEqual([TARGET_ID]);
+    expect(world.banned.has(TARGET_ID)).toBe(false);
+    const newBan = newCases(world, 'BAN');
+    expect(newBan).toHaveLength(1);
+    expect(newBan[0]?.expiredAt).toBeInstanceOf(Date);
+    expect(world.cases.filter((c) => c.type === 'BAN' && !c.expiredAt)).toHaveLength(0);
+    expect(newCases(world, 'UNBAN')).toHaveLength(1);
+    expect(await world.ctx.redis.get(LEASE_KEY)).toBeNull();
+  });
+
+  it('waits for another holder to release the lease, then unbans and releases', async () => {
+    const world = buildWorld();
+    await world.ctx.redis.set(LEASE_KEY, 'expiry', 'PX', 15_000);
+    setTimeout(() => void world.ctx.redis.del(LEASE_KEY), 250);
+
+    const row = await unban(world);
+
+    expect(row.type).toBe('UNBAN');
+    expect(world.removeCalls).toEqual([TARGET_ID]);
+    expect(world.cases.find((c) => c.id === OLD_CASE_ID)?.expiredAt).toBeInstanceOf(Date);
+    expect(await world.ctx.redis.get(LEASE_KEY)).toBeNull();
+  });
+
+  it('throws ban_lease_busy when the lease stays busy, with no Discord unban and no UNBAN case', async () => {
+    const world = buildWorld();
+    await world.ctx.redis.set(LEASE_KEY, 'other-holder', 'PX', 60_000);
+
+    await expect(unban(world)).rejects.toMatchObject({ code: 'ban_lease_busy' });
+
+    expect(world.removeCalls).toEqual([]);
+    expect(world.banned.has(TARGET_ID)).toBe(true);
+    expect(newCases(world, 'UNBAN')).toHaveLength(0);
+    expect(world.cases.find((c) => c.id === OLD_CASE_ID)?.expiredAt).toBeNull();
+    expect(await world.ctx.redis.get(LEASE_KEY)).toBe('other-holder');
+  }, 15_000);
+
+  it('still unbans when Redis fails while taking the lease (fail-open)', async () => {
+    const world = buildWorld();
+    vi.spyOn(world.ctx.redis, 'set').mockRejectedValue(new Error('redis down'));
+
+    const row = await unban(world);
+
+    expect(row.type).toBe('UNBAN');
+    expect(world.removeCalls).toEqual([TARGET_ID]);
+    expect(world.cases.find((c) => c.id === OLD_CASE_ID)?.expiredAt).toBeInstanceOf(Date);
+  });
+
+  it('temp-ban expiry still lifts the ban under its own lease (no self-block) and releases it', async () => {
+    const seen: Array<string | null> = [];
+    const world: World = buildWorld({
+      onRemove: async () => {
+        seen.push(await world.ctx.redis.get(LEASE_KEY));
+      },
+    });
+
+    await expireJob.processor(world.ctx, fakeJob(OLD_CASE_ID));
+
+    expect(world.removeCalls).toEqual([TARGET_ID]);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).not.toBeNull();
+    expect(world.cases.find((c) => c.id === OLD_CASE_ID)?.expiredAt).toBeInstanceOf(Date);
+    expect(newCases(world, 'UNBAN')).toHaveLength(1);
+    expect(await world.ctx.redis.get(LEASE_KEY)).toBeNull();
+  });
+});
+
 describe('ban lease — user-facing messages', () => {
   it('never mention leases or internal codes', async () => {
     const world: World = buildWorld({

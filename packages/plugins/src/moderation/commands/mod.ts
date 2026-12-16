@@ -571,6 +571,8 @@ async function handleUnban(c: CommandContext): Promise<void> {
   assertBotPermissions(c.interaction.guild, [PermissionFlagsBits.BanMembers], c.t);
   const reason = c.interaction.options.getString('reason') ?? undefined;
 
+  // unban() can wait up to 3s for the member's ban lease, which alone would use up Discord's acknowledgement window.
+  await c.interaction.deferReply({ ephemeral: true });
   const service = moderationService(c.ctx);
   const row = await service.unban({
     guildId: c.guildId,
@@ -579,7 +581,7 @@ async function handleUnban(c: CommandContext): Promise<void> {
     reason,
     source: 'BOT',
   });
-  await replyCase(c, row);
+  await c.interaction.editReply({ embeds: [buildCaseLogEmbed(row)] });
 }
 
 async function handleSoftban(c: CommandContext): Promise<void> {

@@ -1,3 +1,4 @@
+import { AppError } from '@pavisie/core';
 import type { PluginContext, PluginJob } from '../../sdk';
 import { ModerationServiceImpl } from '../service';
 import { liftTempBan, type BanCaseRow } from './ban-expiry';
@@ -20,11 +21,24 @@ async function sweepRow(ctx: PluginContext, service: ModerationServiceImpl, row:
     // lifting right now or has already closed.
     await withExpiryClaim(ctx, row.id, () => liftOverdueRow(ctx, service, row));
   } catch (err) {
+    // A busy or lost ban lease means a ban or unban for this member is in flight; the next sweep retries the case,
+    // so it is expected contention, not a failure worth an error line every 5 minutes.
+    if (isBanLeaseContention(err)) {
+      ctx.logger.warn(
+        { err: String(err), caseId: row.id },
+        'moderation: sweep skipped an overdue case while a ban action on the member was in progress; will retry',
+      );
+      return;
+    }
     ctx.logger.error(
       { err: String(err), caseId: row.id },
       'moderation: sweep job failed to reverse an overdue case',
     );
   }
+}
+
+function isBanLeaseContention(err: unknown): boolean {
+  return err instanceof AppError && (err.code === 'ban_lease_busy' || err.code === 'ban_lease_lost');
 }
 
 async function liftOverdueRow(
