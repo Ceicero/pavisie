@@ -109,28 +109,46 @@ async function runSet(
   return { saved, replies };
 }
 
-async function captureDelivery(section: WelcomeGoodbyeConfig) {
+async function captureDelivery(
+  section: WelcomeGoodbyeConfig,
+  options?: {
+    /** Pass `null` when there is no welcome channel. Omitted records `channel.send`. */
+    channel?: null;
+    /** `returns-null` / `send-rejects` simulate a failed DM. */
+    fetchUser?: 'returns-null' | 'send-rejects';
+  },
+) {
   const channelSends: unknown[] = [];
   const dmSends: unknown[] = [];
+  let fetchUserCalls = 0;
   const result = await deliverWelcomeGoodbye({
     ctx: { logger: { warn: () => undefined } } as never,
     guild,
-    channel: {
-      send: (payload: unknown) => {
-        channelSends.push(payload);
-        return Promise.resolve();
-      },
-    } as never,
+    channel: (options?.channel === null
+      ? null
+      : {
+          send: (payload: unknown) => {
+            channelSends.push(payload);
+            return Promise.resolve();
+          },
+        }) as never,
     member,
     section,
-    fetchUser: async () => ({
-      send: (payload: unknown) => {
-        dmSends.push(payload);
-        return Promise.resolve();
-      },
-    }),
+    fetchUser: async () => {
+      fetchUserCalls += 1;
+      if (options?.fetchUser === 'returns-null') return null;
+      return {
+        send: (payload: unknown) => {
+          if (options?.fetchUser === 'send-rejects') {
+            return Promise.reject(new Error('Cannot send messages to this user'));
+          }
+          dmSends.push(payload);
+          return Promise.resolve();
+        },
+      };
+    },
   });
-  return { result, channelSends, dmSends };
+  return { result, channelSends, dmSends, fetchUserCalls };
 }
 
 describe('embed colour normalisation', () => {
@@ -488,5 +506,92 @@ describe('welcome dmMessage', () => {
 
     expect(saved?.goodbye).toMatchObject({ message: 'Bye {user}', dmMessage: null });
     expect(saved?.goodbye?.dmMessage).not.toBe('should not save');
+  });
+});
+
+describe('deliverWelcomeGoodbye DM-only', () => {
+  const dmOnly = welcomeSection({
+    dm: true,
+    dmMessage: 'Hey {mention}, welcome to {server} ({memberCount})',
+  });
+  const renderedDm = { content: 'Hey <@u1>, welcome to Pavisie (42)' };
+
+  it('DMs the rendered dmMessage and reports sent false when there is no channel', async () => {
+    const { result, dmSends, channelSends, fetchUserCalls } = await captureDelivery(dmOnly, {
+      channel: null,
+    });
+
+    expect(result).toEqual({ sent: false, dmSent: true });
+    expect(dmSends).toEqual([renderedDm]);
+    expect(channelSends).toEqual([]);
+    expect(fetchUserCalls).toBe(1);
+  });
+
+  it('DMs the rendered dmMessage and does not post to the channel when only dmMessage is set', async () => {
+    const { result, dmSends, channelSends } = await captureDelivery(dmOnly);
+
+    expect(channelSends).toEqual([]);
+    expect(dmSends).toEqual([renderedDm]);
+    expect(result).toEqual({ sent: false, dmSent: true });
+  });
+
+  it('does not call fetchUser when dm is on and nothing is configured', async () => {
+    const { result, channelSends, dmSends, fetchUserCalls } = await captureDelivery(
+      welcomeSection({ dm: true }),
+    );
+
+    expect(fetchUserCalls).toBe(0);
+    expect(dmSends).toEqual([]);
+    expect(channelSends).toEqual([]);
+    expect(result.sent).toBe(false);
+    expect(result.dmSent).toBeUndefined();
+  });
+
+  it('does not call fetchUser when dm is off even if dmMessage is set', async () => {
+    const { result, channelSends, dmSends, fetchUserCalls } = await captureDelivery(
+      welcomeSection({ dm: false, dmMessage: 'Hey {mention}, welcome to {server}' }),
+    );
+
+    expect(fetchUserCalls).toBe(0);
+    expect(dmSends).toEqual([]);
+    expect(channelSends).toEqual([]);
+    expect(result.sent).toBe(false);
+    expect(result.dmSent).toBeUndefined();
+  });
+
+  it('sends nothing when the section is disabled even if dmMessage is set', async () => {
+    const { result, channelSends, dmSends, fetchUserCalls } = await captureDelivery(
+      welcomeSection({
+        enabled: false,
+        dm: true,
+        dmMessage: 'Hey {user}',
+        message: 'Hello {user}',
+      }),
+    );
+
+    expect(fetchUserCalls).toBe(0);
+    expect(dmSends).toEqual([]);
+    expect(channelSends).toEqual([]);
+    expect(result.sent).toBe(false);
+    expect(result.dmSent).toBeUndefined();
+  });
+
+  it('resolves with dmSent false when the DM send rejects and does not throw', async () => {
+    const { result, dmSends } = await captureDelivery(welcomeSection({ dm: true, dmMessage: 'Hey {user}' }), {
+      channel: null,
+      fetchUser: 'send-rejects',
+    });
+
+    expect(result).toEqual({ sent: false, dmSent: false });
+    expect(dmSends).toEqual([]);
+  });
+
+  it('resolves with dmSent false when fetchUser returns null and does not throw', async () => {
+    const { result } = await captureDelivery(welcomeSection({ dm: true, dmMessage: 'Hey {user}' }), {
+      channel: null,
+      fetchUser: 'returns-null',
+    });
+
+    expect(result).toEqual({ sent: false, dmSent: false });
   });
 });
