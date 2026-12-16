@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Job } from 'bullmq';
+import { redisKey } from '@pavisie/core';
 import { createTestContext } from '../../../sdk/testing';
 import { sweepJob } from '../sweep';
 
@@ -218,6 +219,65 @@ describe('sweepJob — overdue BAN', () => {
     const { ctx, findMany: fm } = buildBans([], { superseded: true, findMany });
     await sweepJob.processor(ctx, job);
     expect(fm).toHaveBeenCalledTimes(10);
+  });
+});
+
+describe('sweepJob — overdue BAN and the ban lease', () => {
+  const LEASE_KEY = redisKey('moderation', 'ban-lease', GUILD_ID, 'lease-user');
+
+  function buildLogged(removeBan: () => Promise<unknown>) {
+    const logger = { error: vi.fn(), warn: vi.fn(), info: vi.fn(), debug: vi.fn() };
+    const { ctx } = createTestContext({
+      prismaOverrides: {
+        moderationCase: {
+          findMany: async () => [banCase('case-1', 'lease-user')],
+          findUnique: async ({ where }: any) => ({ id: where.id, expiredAt: null, deletedAt: null }),
+          findFirst: async () => null,
+          updateMany: async () => ({ count: 1 }),
+          create: async () => ({ id: 'unban-1' }),
+        },
+      },
+      overrides: {
+        logger: logger as any,
+        client: {
+          user: { id: 'bot' },
+          guilds: { fetch: async () => ({ id: GUILD_ID, bans: { remove: removeBan } }) },
+        } as any,
+      },
+    });
+    return { ctx, logger };
+  }
+
+  it('logs a warning, not an error, when a ban action holds the lease; the case stays open', async () => {
+    const remove = vi.fn(async () => undefined);
+    const { ctx, logger } = buildLogged(remove);
+    await ctx.redis.set(LEASE_KEY, 'someone-else', 'PX', 15_000);
+    try {
+      await expect(sweepJob.processor(ctx, job)).resolves.toBeUndefined();
+    } finally {
+      await ctx.redis.del(LEASE_KEY);
+    }
+
+    expect(remove).not.toHaveBeenCalled();
+    expect(logger.error).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ caseId: 'case-1' }),
+      expect.stringContaining('sweep skipped an overdue case'),
+    );
+  });
+
+  it('still logs an error for any other failure', async () => {
+    const { ctx, logger } = buildLogged(async () => {
+      throw new Error('boom');
+    });
+
+    await expect(sweepJob.processor(ctx, job)).resolves.toBeUndefined();
+
+    expect(logger.error).toHaveBeenCalledTimes(1);
+    expect(logger.warn).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.stringContaining('sweep skipped an overdue case'),
+    );
   });
 });
 

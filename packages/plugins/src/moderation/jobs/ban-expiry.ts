@@ -75,13 +75,16 @@ export async function liftTempBan(
     }
 
     try {
-      await service.unban({
-        guildId: row.guildId,
-        targetId: row.targetId,
-        moderatorId: ctx.client.user.id,
-        reason,
-        source: 'SYSTEM',
-      });
+      await service.unban(
+        {
+          guildId: row.guildId,
+          targetId: row.targetId,
+          moderatorId: ctx.client.user.id,
+          reason,
+          source: 'SYSTEM',
+        },
+        { callerHoldsBanLease: true },
+      );
       return 'lifted' as const;
     } catch (err) {
       if (discordCode(err) === UNKNOWN_BAN) return 'already-lifted' as const;

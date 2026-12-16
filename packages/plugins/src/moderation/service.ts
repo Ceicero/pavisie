@@ -207,6 +207,14 @@ export interface UnbanInput {
   source: CreateModerationCaseInput['source'];
 }
 
+export interface UnbanOptions {
+  /**
+   * Set only by a caller already running inside `withBanLease` for this member (the temp-ban expiry). Every other
+   * unban takes the lease itself, so it cannot land between a ban's Discord call and its case write.
+   */
+  callerHoldsBanLease?: boolean;
+}
+
 export interface PurgeInput {
   guildId: string;
   channelId: string;
@@ -1107,9 +1115,9 @@ export class ModerationServiceImpl implements ModerationService {
   /**
    * Runs `fn` while holding the (guild, member) ban lease: SET NX PX with an owner token, released by
    * compare-and-delete (same helper as the appeal lease). `ban()` holds it across the Discord ban and the case
-   * write; the temp-ban expiry holds it across its newer-case check and `unban()`. `unban()` itself never takes it,
-   * so calling it from inside `fn` cannot self-block. If the lease cannot be had within `waitMs`, throws a
-   * retryable `ban_lease_busy` error.
+   * write; the temp-ban expiry holds it across its newer-case check and `unban()`, which it calls with
+   * `callerHoldsBanLease` so it cannot self-block. A moderator's `unban()` takes it too. If the lease cannot be had
+   * within `waitMs`, throws a retryable `ban_lease_busy` error.
    */
   async withBanLease<T>(
     guildId: string,
@@ -1277,7 +1285,21 @@ export class ModerationServiceImpl implements ModerationService {
     }
   }
 
-  async unban(input: UnbanInput): Promise<ModerationCase> {
+  /**
+   * Lifts the Discord ban, closes the member's open BAN cases and records an UNBAN case. Unless the caller already
+   * holds the member's ban lease, this takes it (waiting briefly for an in-flight ban or expiry), so a moderator's
+   * unban cannot land between another ban's Discord call and its case write, which would leave that BAN case open
+   * on an unbanned member. Fails open when Redis errors, like `ban()`.
+   */
+  async unban(input: UnbanInput, options: UnbanOptions = {}): Promise<ModerationCase> {
+    if (options.callerHoldsBanLease) return this.unbanUnderLease(input);
+    return this.withBanLease(input.guildId, input.targetId, () => this.unbanUnderLease(input), {
+      waitMs: BAN_LEASE_WAIT_MS,
+      failOpen: true,
+    });
+  }
+
+  private async unbanUnderLease(input: UnbanInput): Promise<ModerationCase> {
     const guild = await this.fetchGuild(input.guildId);
     await guild.bans.remove(input.targetId, input.reason);
     // Discord has already applied this. Marking the older case expired is bookkeeping and must not stop the

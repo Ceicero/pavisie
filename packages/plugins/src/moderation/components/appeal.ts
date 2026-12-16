@@ -81,6 +81,8 @@ const appealUnbanHandler: ComponentHandler = {
     const appeal = await c.ctx.prisma.moderationAppeal.findUnique({ where: { id: appealId } });
     if (!appeal || appeal.guildId !== c.guildId) throw new NotFoundError('Appeal not found.');
 
+    // unban() can wait up to 3s for the member's ban lease, which alone would use up Discord's acknowledgement window.
+    await interaction.deferUpdate();
     const service = moderationService(c.ctx);
     await service.unban({
       guildId: c.guildId,
@@ -89,7 +91,7 @@ const appealUnbanHandler: ComponentHandler = {
       reason: `Appeal ${appeal.id} accepted`,
       source: 'BOT',
     });
-    await interaction.update({
+    await interaction.editReply({
       content: `${interaction.message.content}\n\n✅ Unbanned by <@${c.interaction.user.id}>.`,
       components: [],
     });
