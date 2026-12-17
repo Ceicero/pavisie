@@ -658,6 +658,118 @@ describe('community-catchup', () => {
       'community: catch-up could not end a giveaway',
     );
   });
+
+  function cronAnnouncement(id = 'ann1'): ScheduledAnnouncement {
+    return {
+      id,
+      guildId: 'guild-1',
+      channelId: 'ch1',
+      content: { content: 'weekly' },
+      cron: '0 18 * * 1',
+      runAt: null,
+      enabled: true,
+      lastRunAt: null,
+      createdBy: 'host',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    } as ScheduledAnnouncement;
+  }
+
+  function catchupWithAnnouncementScheduler(scheduler: unknown): {
+    ctx: PluginContext;
+    upserts: unknown[];
+    lookups: string[];
+    prismaCalls: { model: string; method: string; args: unknown[] }[];
+  } {
+    const upserts: unknown[] = [];
+    const lookups: string[] = [];
+    const announcement = cronAnnouncement();
+    const { ctx, prismaCalls } = createTestContext({
+      prismaOverrides: {
+        scheduledAnnouncement: {
+          findMany: async () => [announcement],
+        },
+      },
+    });
+    ctx.queue = (name: string) => {
+      if (name !== 'announcement-run') {
+        return { add: async () => undefined } as unknown as ReturnType<PluginContext['queue']>;
+      }
+      return {
+        getJobScheduler: async (id: string) => {
+          lookups.push(id);
+          return scheduler;
+        },
+        upsertJobScheduler: async (...args: unknown[]) => {
+          upserts.push(args);
+        },
+      } as unknown as ReturnType<PluginContext['queue']>;
+    };
+    return { ctx, upserts, lookups, prismaCalls };
+  }
+
+  it('re-upserts an announcement scheduler that is missing retention and keeps its schedule and payload', async () => {
+    const { ctx, upserts, lookups, prismaCalls } = catchupWithAnnouncementScheduler({
+      pattern: '30 4 * * 2',
+      tz: 'Pacific/Auckland',
+      name: 'legacy-announcement-run',
+      template: {
+        data: { announcementId: 'stored-ann', source: 'stored-template' },
+        opts: { attempts: 4 },
+      },
+    });
+
+    await communityCatchupJob.processor(ctx, {} as never);
+
+    expect(lookups).toEqual(['ann-ann1']);
+    expect(
+      prismaCalls.filter((call) => call.model === 'scheduledAnnouncement' && call.method === 'findMany'),
+    ).toEqual([
+      {
+        model: 'scheduledAnnouncement',
+        method: 'findMany',
+        args: [{ where: { enabled: true, cron: { not: null } }, take: 200 }],
+      },
+    ]);
+    expect(prismaCalls.some((call) => call.model === 'giveaway' && call.method === 'findMany')).toBe(true);
+    expect(upserts).toEqual([
+      [
+        'ann-ann1',
+        { pattern: '30 4 * * 2', tz: 'Pacific/Auckland' },
+        {
+          name: 'legacy-announcement-run',
+          data: { announcementId: 'stored-ann', source: 'stored-template' },
+          opts: { attempts: 4 },
+        },
+      ],
+    ]);
+  });
+
+  it('skips an announcement scheduler that already stores both retention fields', async () => {
+    const { ctx, upserts, lookups } = catchupWithAnnouncementScheduler({
+      pattern: '0 9 * * *',
+      tz: 'UTC',
+      name: 'announcement-run',
+      template: {
+        data: { announcementId: 'ann1' },
+        opts: { removeOnComplete: { count: 10 }, removeOnFail: { count: 20 } },
+      },
+    });
+
+    await communityCatchupJob.processor(ctx, {} as never);
+
+    expect(lookups).toEqual(['ann-ann1']);
+    expect(upserts).toEqual([]);
+  });
+
+  it('does not create an announcement scheduler that is missing', async () => {
+    const { ctx, upserts, lookups } = catchupWithAnnouncementScheduler(undefined);
+
+    await communityCatchupJob.processor(ctx, {} as never);
+
+    expect(lookups).toEqual(['ann-ann1']);
+    expect(upserts).toEqual([]);
+  });
 });
 
 const BIRTHDAY_GUILD = 'guild-1';

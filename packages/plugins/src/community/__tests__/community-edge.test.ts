@@ -738,6 +738,117 @@ describe('reminders', () => {
       { name: 'reminder-deliver', data: { reminderId: 'r1' } },
     ]);
   });
+
+  function recurringReminders(row: Reminder) {
+    return {
+      findMany: async (...args: unknown[]) => {
+        const where = (args[0] as { where?: { recurring?: unknown } } | undefined)?.where;
+        const recurringFilter = where?.recurring;
+        if (recurringFilter && typeof recurringFilter === 'object' && 'not' in recurringFilter) return [row];
+        return [];
+      },
+    };
+  }
+
+  it('skips a recurring scheduler that already stores both retention fields', async () => {
+    const recurring = { ...reminder, recurring: '0 9 * * *' };
+    const upserts: unknown[] = [];
+    let lookedUp = false;
+    const { ctx } = createTestContext({ prismaOverrides: { reminder: recurringReminders(recurring) } });
+    ctx.queue = () =>
+      ({
+        getJobScheduler: async () => {
+          lookedUp = true;
+          return {
+            pattern: '30 7 * * 1',
+            tz: 'Europe/Paris',
+            name: 'custom-deliver',
+            template: {
+              data: { reminderId: 'stored', keep: true },
+              opts: { removeOnComplete: { count: 10 }, removeOnFail: { count: 20 }, attempts: 2 },
+            },
+          };
+        },
+        upsertJobScheduler: async (...args: unknown[]) => {
+          upserts.push(args);
+        },
+      }) as unknown as ReturnType<PluginContext['queue']>;
+
+    await reminderSweepJob.processor(ctx, {} as never);
+
+    expect(lookedUp).toBe(true);
+    expect(upserts).toEqual([]);
+  });
+
+  it('re-upserts a recurring scheduler that is missing retention and keeps its schedule and payload', async () => {
+    const recurring = { ...reminder, recurring: '0 9 * * *' };
+    const upserts: unknown[] = [];
+    const { ctx } = createTestContext({ prismaOverrides: { reminder: recurringReminders(recurring) } });
+    ctx.queue = () =>
+      ({
+        getJobScheduler: async () => ({
+          pattern: '15 4 * * 3',
+          tz: 'Asia/Tokyo',
+          name: 'legacy-reminder-deliver',
+          template: {
+            data: { reminderId: 'stored-r1', note: 'keep-me' },
+            opts: { attempts: 5 },
+          },
+        }),
+        upsertJobScheduler: async (...args: unknown[]) => {
+          upserts.push(args);
+        },
+      }) as unknown as ReturnType<PluginContext['queue']>;
+
+    await reminderSweepJob.processor(ctx, {} as never);
+
+    expect(upserts).toEqual([
+      [
+        'rem-r1',
+        { pattern: '15 4 * * 3', tz: 'Asia/Tokyo' },
+        {
+          name: 'legacy-reminder-deliver',
+          data: { reminderId: 'stored-r1', note: 'keep-me' },
+          opts: { attempts: 5 },
+        },
+      ],
+    ]);
+  });
+
+  it('re-upserts a recurring scheduler that is missing only one retention field', async () => {
+    const recurring = { ...reminder, recurring: '0 9 * * *' };
+    const upserts: unknown[] = [];
+    const { ctx } = createTestContext({ prismaOverrides: { reminder: recurringReminders(recurring) } });
+    ctx.queue = () =>
+      ({
+        getJobScheduler: async () => ({
+          pattern: '0 12 * * 5',
+          tz: 'America/Chicago',
+          name: 'partial-reminder-deliver',
+          template: {
+            data: { reminderId: 'partial-r1', flag: 'kept' },
+            opts: { removeOnComplete: { count: 3 }, attempts: 1 },
+          },
+        }),
+        upsertJobScheduler: async (...args: unknown[]) => {
+          upserts.push(args);
+        },
+      }) as unknown as ReturnType<PluginContext['queue']>;
+
+    await reminderSweepJob.processor(ctx, {} as never);
+
+    expect(upserts).toEqual([
+      [
+        'rem-r1',
+        { pattern: '0 12 * * 5', tz: 'America/Chicago' },
+        {
+          name: 'partial-reminder-deliver',
+          data: { reminderId: 'partial-r1', flag: 'kept' },
+          opts: { removeOnComplete: { count: 3 }, attempts: 1 },
+        },
+      ],
+    ]);
+  });
 });
 
 describe('event reminders', () => {
