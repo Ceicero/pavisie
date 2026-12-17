@@ -114,4 +114,30 @@ describe('buildWelcomeEmbed', () => {
       buildWelcomeEmbed({ existing: null, title: '', description: '', color: '#e5e5e5', footer: '', imageUrl: IMAGE }),
     ).toEqual({ color: '#e5e5e5', image: { url: IMAGE } });
   });
+
+  it('saves a new footer-only embed instead of null', () => {
+    expect(
+      buildWelcomeEmbed({
+        existing: null,
+        title: '',
+        description: '',
+        color: '#e5e5e5',
+        footer: 'Bye',
+        imageUrl: '',
+      }),
+    ).toEqual({ color: '#e5e5e5', footer: { text: 'Bye' } });
+  });
+
+  it('keeps an existing footer-only embed on an unchanged re-save', () => {
+    expect(
+      buildWelcomeEmbed({
+        existing: { color: '#e5e5e5', footer: { text: 'Bye' } },
+        title: '',
+        description: '',
+        color: '#e5e5e5',
+        footer: 'Bye',
+        imageUrl: '',
+      }),
+    ).toEqual({ color: '#e5e5e5', footer: { text: 'Bye' } });
+  });
 });
