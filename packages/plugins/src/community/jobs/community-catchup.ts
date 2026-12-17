@@ -129,11 +129,61 @@ export async function catchUpCommunitySchedules(
   return result;
 }
 
+/** A stored scheduler already has retention only when both fields are present on its template. */
+function schedulerHasRetention(scheduler: {
+  template?: { opts?: { removeOnComplete?: unknown; removeOnFail?: unknown } } | null;
+}): boolean {
+  return (
+    scheduler.template?.opts?.removeOnComplete !== undefined &&
+    scheduler.template?.opts?.removeOnFail !== undefined
+  );
+}
+
+/**
+ * Cron announcement schedulers created before default job retention keep a template with no
+ * `removeOnComplete` / `removeOnFail`. Re-upserting an existing scheduler lets BullMQ merge the queue
+ * defaults in. A scheduler that is not in Redis is left missing — this pass does not create one.
+ */
+async function backfillAnnouncementSchedulerRetention(ctx: PluginContext): Promise<void> {
+  const announcements = await ctx.prisma.scheduledAnnouncement.findMany({
+    where: { enabled: true, cron: { not: null } },
+    take: 200,
+  });
+  const queue = ctx.queue('announcement-run');
+  if (typeof queue.getJobScheduler !== 'function') return;
+
+  for (const announcement of announcements) {
+    if (!announcement.cron) continue;
+    try {
+      const scheduler = await queue.getJobScheduler(`ann-${announcement.id}`);
+      if (!scheduler || schedulerHasRetention(scheduler)) continue;
+      await queue.upsertJobScheduler(
+        `ann-${announcement.id}`,
+        {
+          pattern: scheduler.pattern ?? announcement.cron,
+          ...(scheduler.tz ? { tz: scheduler.tz } : {}),
+        },
+        {
+          name: scheduler.name || 'announcement-run',
+          data: scheduler.template?.data ?? { announcementId: announcement.id },
+          ...(scheduler.template?.opts ? { opts: scheduler.template.opts } : {}),
+        },
+      );
+    } catch (err) {
+      ctx.logger.error(
+        { err, announcementId: announcement.id },
+        'community: catch-up could not backfill announcement scheduler retention',
+      );
+    }
+  }
+}
+
 /** Every 5 minutes, same cadence as the one-off reminder sweep. */
 export const communityCatchupJob: PluginJob<Record<string, never>> = {
   name: 'community-catchup',
   repeat: { pattern: '*/5 * * * *' },
   async processor(ctx) {
     await catchUpCommunitySchedules(ctx);
+    await backfillAnnouncementSchedulerRetention(ctx);
   },
 };
