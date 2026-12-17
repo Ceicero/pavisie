@@ -99,7 +99,7 @@ export function buildWelcomeEmbed(args: {
   delete rest.color;
   delete rest.footer;
   delete rest.image;
-  const hasContent = Boolean(title || description || imageUrl);
+  const hasContent = Boolean(title || description || imageUrl || footer);
   if (!hasContent && Object.keys(rest).length === 0) return null;
   return {
     ...rest,
@@ -164,7 +164,7 @@ function SectionEditor({
   if (error) return <ErrorState error={error} onRetry={onRetry} />;
   if (isLoading || !draft) return <Skeleton className="h-72 w-full" />;
 
-  const hasEmbed = Boolean(embedTitle || embedDescription || embedImage.trim());
+  const hasEmbed = Boolean(embedTitle || embedDescription || embedImage.trim() || embedFooter);
   const imageInvalid = !isAllowedImageUrl(embedImage);
   const previewVars = {
     user: 'ExampleUser',
