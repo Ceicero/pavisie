@@ -103,29 +103,31 @@ export default async function enforcerRoutes(app: ZodFastifyInstance): Promise<v
       const session = request.session!;
       const body = request.body;
 
-      const row = await app.prisma.enforcerPolicy.create({
-        data: {
+      const row = await app.prisma.$transaction(async (tx) => {
+        const created = await tx.enforcerPolicy.create({
+          data: {
+            guildId,
+            name: body.name,
+            description: body.description,
+            enabled: body.enabled,
+            severity: body.severity,
+            matchers: body.matchers,
+            channelIds: body.channelIds,
+            exemptRoleIds: body.exemptRoleIds,
+            exemptChannelIds: body.exemptChannelIds,
+            suggestedAction: body.suggestedAction,
+            createdBy: session.userId,
+          },
+        });
+        await writeDashboardAudit(tx, {
           guildId,
-          name: body.name,
-          description: body.description,
-          enabled: body.enabled,
-          severity: body.severity,
-          matchers: body.matchers,
-          channelIds: body.channelIds,
-          exemptRoleIds: body.exemptRoleIds,
-          exemptChannelIds: body.exemptChannelIds,
-          suggestedAction: body.suggestedAction,
-          createdBy: session.userId,
-        },
-      });
-
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: 'enforcer.policy.create',
-        targetType: 'enforcer_policy',
-        targetId: row.id,
-        after: { name: row.name, severity: row.severity },
+          actorId: session.userId,
+          action: 'enforcer.policy.create',
+          targetType: 'enforcer_policy',
+          targetId: created.id,
+          after: { name: created.name, severity: created.severity },
+        });
+        return created;
       });
 
       reply.status(201);
@@ -158,30 +160,32 @@ export default async function enforcerRoutes(app: ZodFastifyInstance): Promise<v
       if (!existing) throw new NotFoundError('Policy not found.');
 
       const body = request.body;
-      const updated = await app.prisma.enforcerPolicy.update({
-        where: { id: policyId },
-        data: {
-          ...(body.name !== undefined ? { name: body.name } : {}),
-          ...(body.description !== undefined ? { description: body.description } : {}),
-          ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
-          ...(body.severity !== undefined ? { severity: body.severity } : {}),
-          ...(body.matchers !== undefined ? { matchers: body.matchers } : {}),
-          ...(body.channelIds !== undefined ? { channelIds: body.channelIds } : {}),
-          ...(body.exemptRoleIds !== undefined ? { exemptRoleIds: body.exemptRoleIds } : {}),
-          ...(body.exemptChannelIds !== undefined ? { exemptChannelIds: body.exemptChannelIds } : {}),
-          ...(body.suggestedAction !== undefined ? { suggestedAction: body.suggestedAction } : {}),
-          updatedBy: session.userId,
-        },
-      });
-
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: 'enforcer.policy.update',
-        targetType: 'enforcer_policy',
-        targetId: policyId,
-        before: { name: existing.name, enabled: existing.enabled },
-        after: { name: updated.name, enabled: updated.enabled },
+      const updated = await app.prisma.$transaction(async (tx) => {
+        const row = await tx.enforcerPolicy.update({
+          where: { id: policyId },
+          data: {
+            ...(body.name !== undefined ? { name: body.name } : {}),
+            ...(body.description !== undefined ? { description: body.description } : {}),
+            ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
+            ...(body.severity !== undefined ? { severity: body.severity } : {}),
+            ...(body.matchers !== undefined ? { matchers: body.matchers } : {}),
+            ...(body.channelIds !== undefined ? { channelIds: body.channelIds } : {}),
+            ...(body.exemptRoleIds !== undefined ? { exemptRoleIds: body.exemptRoleIds } : {}),
+            ...(body.exemptChannelIds !== undefined ? { exemptChannelIds: body.exemptChannelIds } : {}),
+            ...(body.suggestedAction !== undefined ? { suggestedAction: body.suggestedAction } : {}),
+            updatedBy: session.userId,
+          },
+        });
+        await writeDashboardAudit(tx, {
+          guildId,
+          actorId: session.userId,
+          action: 'enforcer.policy.update',
+          targetType: 'enforcer_policy',
+          targetId: policyId,
+          before: { name: existing.name, enabled: existing.enabled },
+          after: { name: row.name, enabled: row.enabled },
+        });
+        return row;
       });
 
       return toEnforcerPolicyDto(updated);
@@ -199,13 +203,15 @@ export default async function enforcerRoutes(app: ZodFastifyInstance): Promise<v
       });
       if (!existing) throw new NotFoundError('Policy not found.');
 
-      await app.prisma.enforcerPolicy.update({ where: { id: policyId }, data: { deletedAt: new Date() } });
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: 'enforcer.policy.delete',
-        targetType: 'enforcer_policy',
-        targetId: policyId,
+      await app.prisma.$transaction(async (tx) => {
+        await tx.enforcerPolicy.update({ where: { id: policyId }, data: { deletedAt: new Date() } });
+        await writeDashboardAudit(tx, {
+          guildId,
+          actorId: session.userId,
+          action: 'enforcer.policy.delete',
+          targetType: 'enforcer_policy',
+          targetId: policyId,
+        });
       });
       reply.status(204);
       return null;

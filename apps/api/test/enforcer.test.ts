@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { PrismaStubOverrides } from '@pavisie/plugins/sdk/testing';
 import { describe, expect, it } from 'vitest';
 import { buildTestApp, loginAs, seedUserGuilds } from './helpers/build-test-app';
 
@@ -470,5 +471,120 @@ describe('enforcer records / queue / decide', () => {
     expect(res.headers['content-type']).toContain('text/csv');
     expect(res.body).toContain('recordNumber,kind,status');
     expect(res.body).toContain('hello');
+  });
+});
+
+describe('enforcer: dashboard writes are audited in one transaction', () => {
+  type Call = { model: string; method: string; inTransaction?: boolean };
+  const flow = (calls: Call[], write: string) =>
+    calls
+      .filter((c) => [write, 'auditLog.create'].includes(`${c.model}.${c.method}`))
+      .map((c) => `${c.model}.${c.method}:${c.inTransaction === true}`);
+
+  const cases = [
+    {
+      name: 'policy create',
+      method: 'POST',
+      path: '/enforcer/policies',
+      payload: {
+        name: 'No invites',
+        description: 'Blocks invite links.',
+        severity: 'MEDIUM',
+        matchers: [{ type: 'keyword', value: 'foo' }],
+      },
+      write: 'enforcerPolicy.create',
+      status: 201,
+    },
+    {
+      name: 'policy update',
+      method: 'PUT',
+      path: '/enforcer/policies/policy_seed',
+      payload: { enabled: false },
+      write: 'enforcerPolicy.update',
+      status: 200,
+    },
+    {
+      name: 'policy delete',
+      method: 'DELETE',
+      path: '/enforcer/policies/policy_seed',
+      payload: undefined,
+      write: 'enforcerPolicy.update',
+      status: 204,
+    },
+  ] as const;
+
+  async function setup(extra: PrismaStubOverrides = {}) {
+    const { store, overrides } = enforcerOverrides();
+    const now = new Date();
+    store.policies.set('policy_seed', {
+      id: 'policy_seed',
+      guildId: GUILD_ID,
+      name: 'Seed',
+      description: 'd',
+      enabled: true,
+      severity: 'LOW',
+      matchers: [{ type: 'keyword', value: 'foo' }],
+      channelIds: [],
+      exemptRoleIds: [],
+      exemptChannelIds: [],
+      suggestedAction: null,
+      createdBy: USER_ID,
+      updatedBy: null,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    });
+    const { app, redis, prismaCalls } = await buildTestApp({ ...overrides, ...extra });
+    const { cookieHeader, session } = await loginAs(app, redis, { userId: USER_ID });
+    await seedUserGuilds(redis, USER_ID, [{ id: GUILD_ID, owner: true, permissions: '8' }]);
+    const headers = {
+      cookie: cookieHeader,
+      origin: 'http://localhost:3000',
+      'x-csrf-token': session.csrfToken,
+    };
+    return { app, prismaCalls, headers };
+  }
+
+  it.each(cases)('$name writes then audits on the transaction client', async (c) => {
+    const { app, prismaCalls, headers } = await setup();
+    prismaCalls.length = 0;
+    const res = await app.inject({
+      method: c.method,
+      url: `/guilds/${GUILD_ID}${c.path}`,
+      headers,
+      ...(c.payload ? { payload: c.payload } : {}),
+    });
+    expect(res.statusCode).toBe(c.status);
+    expect(flow(prismaCalls as Call[], c.write)).toEqual([`${c.write}:true`, 'auditLog.create:true']);
+    if (c.method === 'DELETE') {
+      const write = prismaCalls.find((p) => `${p.model}.${p.method}` === c.write);
+      expect((write?.args[0] as { data: { deletedAt?: unknown } }).data.deletedAt).toBeInstanceOf(Date);
+    }
+    await app.close();
+  });
+
+  // The stub has no rollback emulation, so this shows the failure surfaces and both calls were on `tx`; the actual
+  // rollback of the policy row is Postgres's job once both statements share the transaction.
+  it('policy create answers 500 when the audit write fails, after the create ran on the transaction client', async () => {
+    const { app, prismaCalls, headers } = await setup({
+      auditLog: {
+        create: async () => {
+          throw new Error('audit write failed');
+        },
+      },
+    });
+    prismaCalls.length = 0;
+    const res = await app.inject({
+      method: 'POST',
+      url: `/guilds/${GUILD_ID}/enforcer/policies`,
+      headers,
+      payload: cases[0].payload,
+    });
+    expect(res.statusCode).toBe(500);
+    expect(flow(prismaCalls as Call[], 'enforcerPolicy.create')).toEqual([
+      'enforcerPolicy.create:true',
+      'auditLog.create:true',
+    ]);
+    await app.close();
   });
 });
