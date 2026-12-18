@@ -142,6 +142,94 @@ describe('roles: welcome config', () => {
   });
 });
 
+describe('roles: welcome dmMessage', () => {
+  const welcome = `/guilds/${GUILD_ID}/roles/welcome`;
+  const goodbye = `/guilds/${GUILD_ID}/roles/goodbye`;
+
+  it('GET returns dmMessage: null when unset', async () => {
+    const { overrides } = pluginConfigOverrides();
+    const { app, cookieHeader } = await authedContext(overrides);
+    const get = await app.inject({ method: 'GET', url: welcome, headers: { cookie: cookieHeader } });
+    expect(get.statusCode).toBe(200);
+    expect(get.json().dmMessage).toBeNull();
+    await app.close();
+  });
+
+  it('PUT welcome saves a string dmMessage and GET returns it', async () => {
+    const { overrides } = pluginConfigOverrides();
+    const { app, cookieHeader, mutHeaders } = await authedContext(overrides);
+    const put = await app.inject({
+      method: 'PUT',
+      url: welcome,
+      headers: mutHeaders,
+      payload: { dmMessage: ' Hey {mention}, welcome to {server} ' },
+    });
+    expect(put.statusCode).toBe(200);
+    expect(put.json().dmMessage).toBe(' Hey {mention}, welcome to {server} ');
+    const get = await app.inject({ method: 'GET', url: welcome, headers: { cookie: cookieHeader } });
+    expect(get.json().dmMessage).toBe(' Hey {mention}, welcome to {server} ');
+    await app.close();
+  });
+
+  it('PUT welcome without dmMessage keeps the stored value', async () => {
+    const { overrides } = pluginConfigOverrides();
+    const { app, cookieHeader, mutHeaders } = await authedContext(overrides);
+    await app.inject({ method: 'PUT', url: welcome, headers: mutHeaders, payload: { dmMessage: 'Hey {user}' } });
+    const put = await app.inject({ method: 'PUT', url: welcome, headers: mutHeaders, payload: { dm: true } });
+    expect(put.statusCode).toBe(200);
+    expect(put.json()).toMatchObject({ dm: true, dmMessage: 'Hey {user}' });
+    const get = await app.inject({ method: 'GET', url: welcome, headers: { cookie: cookieHeader } });
+    expect(get.json().dmMessage).toBe('Hey {user}');
+    await app.close();
+  });
+
+  it('PUT welcome with dmMessage: null clears it', async () => {
+    const { overrides } = pluginConfigOverrides();
+    const { app, mutHeaders } = await authedContext(overrides);
+    await app.inject({ method: 'PUT', url: welcome, headers: mutHeaders, payload: { dmMessage: 'Hey {user}' } });
+    const put = await app.inject({ method: 'PUT', url: welcome, headers: mutHeaders, payload: { dmMessage: null } });
+    expect(put.statusCode).toBe(200);
+    expect(put.json().dmMessage).toBeNull();
+    await app.close();
+  });
+
+  it('PUT welcome with a whitespace-only dmMessage stores null', async () => {
+    const { overrides } = pluginConfigOverrides();
+    const { app, mutHeaders } = await authedContext(overrides);
+    await app.inject({ method: 'PUT', url: welcome, headers: mutHeaders, payload: { dmMessage: 'Hey {user}' } });
+    const put = await app.inject({ method: 'PUT', url: welcome, headers: mutHeaders, payload: { dmMessage: '   ' } });
+    expect(put.statusCode).toBe(200);
+    expect(put.json().dmMessage).toBeNull();
+    await app.close();
+  });
+
+  it('PUT welcome rejects a dmMessage longer than 2000 characters', async () => {
+    const { overrides } = pluginConfigOverrides();
+    const { app, mutHeaders } = await authedContext(overrides);
+    const put = await app.inject({
+      method: 'PUT',
+      url: welcome,
+      headers: mutHeaders,
+      payload: { dmMessage: 'x'.repeat(2001) },
+    });
+    expect(put.statusCode).toBe(400);
+    await app.close();
+  });
+
+  it('PUT goodbye with dmMessage returns 400, including null and empty string', async () => {
+    const { overrides } = pluginConfigOverrides();
+    const { app, cookieHeader, mutHeaders } = await authedContext(overrides);
+    for (const dmMessage of ['Bye', null, '']) {
+      const put = await app.inject({ method: 'PUT', url: goodbye, headers: mutHeaders, payload: { dmMessage } });
+      expect(put.statusCode).toBe(400);
+      expect(put.json()).toMatchObject({ error: { code: 'validation_error' } });
+    }
+    const get = await app.inject({ method: 'GET', url: goodbye, headers: { cookie: cookieHeader } });
+    expect(get.json().dmMessage).toBeNull();
+    await app.close();
+  });
+});
+
 describe('roles: groups', () => {
   it('creates, lists, updates, and deletes a role group', async () => {
     const { overrides } = roleGroupOverrides();

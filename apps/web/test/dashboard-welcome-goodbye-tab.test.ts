@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildWelcomeEmbed,
+  normalizeWelcomeDmMessage,
   isAllowedImageUrl,
   welcomeEmbedImageUrl,
 } from '../src/components/dashboard/roles/welcome-goodbye-tab';
@@ -139,5 +140,22 @@ describe('buildWelcomeEmbed', () => {
         imageUrl: '',
       }),
     ).toEqual({ color: '#e5e5e5', footer: { text: 'Bye' } });
+  });
+});
+
+describe('normalizeWelcomeDmMessage', () => {
+  it('turns blank, whitespace-only, null, and undefined into null', () => {
+    expect(normalizeWelcomeDmMessage('')).toBeNull();
+    expect(normalizeWelcomeDmMessage('   ')).toBeNull();
+    expect(normalizeWelcomeDmMessage('\n\t')).toBeNull();
+    expect(normalizeWelcomeDmMessage(null)).toBeNull();
+    expect(normalizeWelcomeDmMessage(undefined)).toBeNull();
+  });
+
+  it('keeps non-blank text as typed, including surrounding spaces', () => {
+    expect(normalizeWelcomeDmMessage('Hey {mention}, welcome to {server}')).toBe(
+      'Hey {mention}, welcome to {server}',
+    );
+    expect(normalizeWelcomeDmMessage(' Hey {user} ')).toBe(' Hey {user} ');
   });
 });

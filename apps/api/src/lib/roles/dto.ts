@@ -30,6 +30,7 @@ export function toWelcomeGoodbyeDto(section: WelcomeGoodbyeConfig): WelcomeGoodb
     message: section.message,
     embed: (section.embed as Record<string, unknown> | null) ?? null,
     dm: section.dm,
+    dmMessage: section.dmMessage ?? null,
   };
 }
 

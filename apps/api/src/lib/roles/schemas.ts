@@ -17,6 +17,8 @@ const welcomeGoodbyeBodySchema = z.object({
   message: z.string().max(2000).nullable().optional(),
   embed: z.record(z.string(), z.unknown()).nullable().optional(),
   dm: z.boolean().optional(),
+  /** Welcome only. Blank or whitespace-only is stored as null; goodbye rejects this field. */
+  dmMessage: z.string().max(2000).nullable().optional(),
 });
 export { welcomeGoodbyeBodySchema };
 
