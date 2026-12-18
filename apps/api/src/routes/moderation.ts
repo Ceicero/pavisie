@@ -114,19 +114,21 @@ export default async function moderationRoutes(app: ZodFastifyInstance): Promise
       });
       if (!existing || existing.deletedAt) throw new NotFoundError(`Case #${caseNumber} not found.`);
 
-      const updated = await app.prisma.moderationCase.update({
-        where: { guildId_caseNumber: { guildId, caseNumber } },
-        data: { reason: request.body.reason },
-      });
-
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: AuditAction.ModerationCaseUpdate,
-        targetType: 'moderation_case',
-        targetId: updated.id,
-        before: { reason: existing.reason },
-        after: { reason: updated.reason },
+      const updated = await app.prisma.$transaction(async (tx) => {
+        const row = await tx.moderationCase.update({
+          where: { guildId_caseNumber: { guildId, caseNumber } },
+          data: { reason: request.body.reason },
+        });
+        await writeDashboardAudit(tx, {
+          guildId,
+          actorId: session.userId,
+          action: AuditAction.ModerationCaseUpdate,
+          targetType: 'moderation_case',
+          targetId: row.id,
+          before: { reason: existing.reason },
+          after: { reason: row.reason },
+        });
+        return row;
       });
 
       return toModerationCaseDto(updated);
@@ -226,21 +228,24 @@ export default async function moderationRoutes(app: ZodFastifyInstance): Promise
     async (request, reply): Promise<ModerationNoteDto> => {
       const guildId = request.guildId!;
       const session = request.session!;
-      const row = await app.prisma.moderationNote.create({
-        data: {
+      const row = await app.prisma.$transaction(async (tx) => {
+        const created = await tx.moderationNote.create({
+          data: {
+            guildId,
+            userId: request.body.userId,
+            authorId: session.userId,
+            content: request.body.content,
+          },
+        });
+        await writeDashboardAudit(tx, {
           guildId,
-          userId: request.body.userId,
-          authorId: session.userId,
-          content: request.body.content,
-        },
-      });
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: AuditAction.ModerationNoteCreate,
-        targetType: 'moderation_note',
-        targetId: row.id,
-        after: { userId: row.userId, content: row.content },
+          actorId: session.userId,
+          action: AuditAction.ModerationNoteCreate,
+          targetType: 'moderation_note',
+          targetId: created.id,
+          after: { userId: created.userId, content: created.content },
+        });
+        return created;
       });
       reply.status(201);
       return {
@@ -267,13 +272,15 @@ export default async function moderationRoutes(app: ZodFastifyInstance): Promise
       });
       if (!existing) throw new NotFoundError('Note not found.');
 
-      await app.prisma.moderationNote.update({ where: { id: noteId }, data: { deletedAt: new Date() } });
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: AuditAction.ModerationNoteDelete,
-        targetType: 'moderation_note',
-        targetId: noteId,
+      await app.prisma.$transaction(async (tx) => {
+        await tx.moderationNote.update({ where: { id: noteId }, data: { deletedAt: new Date() } });
+        await writeDashboardAudit(tx, {
+          guildId,
+          actorId: session.userId,
+          action: AuditAction.ModerationNoteDelete,
+          targetType: 'moderation_note',
+          targetId: noteId,
+        });
       });
       reply.status(204);
       return null;
@@ -338,29 +345,37 @@ export default async function moderationRoutes(app: ZodFastifyInstance): Promise
       // moderation plugin's README ("Appeals") for the full flow and the idempotency-tracking tradeoff.
       // Conditional on status=PENDING so two concurrent decisions can't both win (the check above is only a fast
       // path; this is the actual guard against a TOCTOU race flipping/overwriting an already-decided appeal).
-      const claimed = await app.prisma.moderationAppeal.updateMany({
-        where: { id: appealId, guildId, status: 'PENDING' },
-        data: {
-          status: request.body.accept ? 'ACCEPTED' : 'DENIED',
-          reviewedBy: session.userId,
-          reviewedAt: new Date(),
-          decisionNote: request.body.decisionNote,
-        },
-      });
-      if (claimed.count === 0) throw new NotFoundError('This appeal has already been decided.');
-      const updated = await app.prisma.moderationAppeal.findFirst({
-        where: { id: appealId, guildId },
-        include: { case: { select: { caseNumber: true } } },
-      });
-      if (!updated) throw new NotFoundError('Appeal not found.');
+      // The claim and its audit row share one transaction: if the audit write fails, the claim rolls back and the
+      // appeal stays PENDING, so the moderator can retry instead of being told it "has already been decided" with
+      // no record of who decided it.
+      const updated = await app.prisma.$transaction(async (tx) => {
+        const claimed = await tx.moderationAppeal.updateMany({
+          where: { id: appealId, guildId, status: 'PENDING' },
+          data: {
+            status: request.body.accept ? 'ACCEPTED' : 'DENIED',
+            reviewedBy: session.userId,
+            reviewedAt: new Date(),
+            decisionNote: request.body.decisionNote,
+          },
+        });
+        if (claimed.count === 0) throw new NotFoundError('This appeal has already been decided.');
+        const row = await tx.moderationAppeal.findFirst({
+          where: { id: appealId, guildId },
+          include: { case: { select: { caseNumber: true } } },
+        });
+        if (!row) throw new NotFoundError('Appeal not found.');
 
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: request.body.accept ? AuditAction.ModerationAppealApprove : AuditAction.ModerationAppealDeny,
-        targetType: 'moderation_appeal',
-        targetId: appealId,
-        after: { status: updated.status, decisionNote: updated.decisionNote },
+        await writeDashboardAudit(tx, {
+          guildId,
+          actorId: session.userId,
+          action: request.body.accept
+            ? AuditAction.ModerationAppealApprove
+            : AuditAction.ModerationAppealDeny,
+          targetType: 'moderation_appeal',
+          targetId: appealId,
+          after: { status: row.status, decisionNote: row.decisionNote },
+        });
+        return row;
       });
 
       const dto: ModerationAppealDto = {

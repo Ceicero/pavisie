@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { PrismaStubOverrides } from '@pavisie/plugins/sdk/testing';
 import { describe, expect, it } from 'vitest';
 import { buildTestApp, loginAs, seedUserGuilds } from './helpers/build-test-app';
 
@@ -183,11 +184,12 @@ function moderationOverrides() {
   };
 }
 
-async function authedContext() {
+async function authedContext(extra: PrismaStubOverrides = {}) {
   const { store, overrides } = moderationOverrides();
   const { app, redis, prismaCalls } = await buildTestApp({
     guild: { findUnique: async () => ({ id: GUILD_ID, botPresent: true }) },
     ...overrides,
+    ...extra,
   });
   const { cookieHeader, session } = await loginAs(app, redis, { userId: USER_ID });
   await seedUserGuilds(redis, USER_ID, [{ id: GUILD_ID, owner: true, permissions: '8' }]);
@@ -447,6 +449,126 @@ describe('moderation settings', () => {
       headers: { cookie: cookieHeader },
     });
     expect(after.json().purgeMax).toBe(25);
+    await app.close();
+  });
+});
+
+describe('moderation: dashboard writes are audited in one transaction', () => {
+  type Call = { model: string; method: string; args: unknown[]; inTransaction?: boolean };
+  const flow = (calls: Call[], write: string) =>
+    calls
+      .filter((c) => [write, 'auditLog.create'].includes(`${c.model}.${c.method}`))
+      .map((c) => `${c.model}.${c.method}:${c.inTransaction === true}`);
+
+  type Store = ReturnType<typeof moderationOverrides>['store'];
+  const NOTE_ID = 'note_seed';
+  const APPEAL_ID = 'appeal_seed';
+
+  function seed(store: Store) {
+    seedCase(store, { caseNumber: 7, reason: 'old reason' });
+    store.notes.set(NOTE_ID, {
+      id: NOTE_ID,
+      guildId: GUILD_ID,
+      userId: '333333333333333333',
+      authorId: USER_ID,
+      content: 'Watch this one.',
+      createdAt: new Date(),
+      deletedAt: null,
+    });
+    store.appeals.set(APPEAL_ID, {
+      id: APPEAL_ID,
+      guildId: GUILD_ID,
+      caseId: null,
+      userId: '333333333333333333',
+      content: 'Please reconsider.',
+      status: 'PENDING',
+      reviewedBy: null,
+      reviewedAt: null,
+      decisionNote: null,
+      createdAt: new Date(),
+    });
+  }
+
+  const cases = [
+    {
+      name: 'case reason update',
+      method: 'PATCH',
+      path: '/moderation/cases/7',
+      payload: { reason: 'corrected reason' },
+      write: 'moderationCase.update',
+      status: 200,
+    },
+    {
+      name: 'note create',
+      method: 'POST',
+      path: '/moderation/notes',
+      payload: { userId: '333333333333333333', content: 'Another note.' },
+      write: 'moderationNote.create',
+      status: 201,
+    },
+    {
+      name: 'note delete',
+      method: 'DELETE',
+      path: `/moderation/notes/${NOTE_ID}`,
+      payload: undefined,
+      write: 'moderationNote.update',
+      status: 204,
+    },
+    {
+      name: 'appeal decide',
+      method: 'POST',
+      path: `/moderation/appeals/${APPEAL_ID}/decide`,
+      payload: { accept: true, decisionNote: 'Fair point.' },
+      write: 'moderationAppeal.updateMany',
+      status: 200,
+    },
+  ] as const;
+
+  it.each(cases)('$name writes then audits on the transaction client', async (c) => {
+    const { app, mutHeaders, store, prismaCalls } = await authedContext();
+    seed(store);
+    prismaCalls.length = 0;
+    const res = await app.inject({
+      method: c.method,
+      url: `/guilds/${GUILD_ID}${c.path}`,
+      headers: mutHeaders,
+      ...(c.payload ? { payload: c.payload } : {}),
+    });
+    expect(res.statusCode).toBe(c.status);
+    expect(flow(prismaCalls as Call[], c.write)).toEqual([`${c.write}:true`, 'auditLog.create:true']);
+    const write = prismaCalls.find((p) => `${p.model}.${p.method}` === c.write);
+    if (c.name === 'note delete') {
+      expect((write?.args[0] as { data: { deletedAt?: unknown } }).data.deletedAt).toBeInstanceOf(Date);
+    }
+    if (c.name === 'appeal decide') {
+      expect((write?.args[0] as { where: { status?: unknown } }).where.status).toBe('PENDING');
+    }
+    await app.close();
+  });
+
+  // The stub has no rollback emulation, so this shows the failure surfaces and the claim ran on `tx`; the actual
+  // rollback of the claim is Postgres's job once both statements share the transaction.
+  it('appeal decide answers 500 when the audit write fails, after the claim ran on the transaction client', async () => {
+    const { app, mutHeaders, store, prismaCalls } = await authedContext({
+      auditLog: {
+        create: async () => {
+          throw new Error('audit write failed');
+        },
+      },
+    });
+    seed(store);
+    prismaCalls.length = 0;
+    const res = await app.inject({
+      method: 'POST',
+      url: `/guilds/${GUILD_ID}/moderation/appeals/${APPEAL_ID}/decide`,
+      headers: mutHeaders,
+      payload: { accept: true },
+    });
+    expect(res.statusCode).toBe(500);
+    expect(flow(prismaCalls as Call[], 'moderationAppeal.updateMany')).toEqual([
+      'moderationAppeal.updateMany:true',
+      'auditLog.create:true',
+    ]);
     await app.close();
   });
 });
