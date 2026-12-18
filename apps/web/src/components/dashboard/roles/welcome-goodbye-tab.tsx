@@ -111,6 +111,12 @@ export function buildWelcomeEmbed(args: {
   };
 }
 
+/** Normalizes the welcome DM message for saving: blank or whitespace-only becomes null, other text is kept as typed. */
+export function normalizeWelcomeDmMessage(raw: string | null | undefined): string | null {
+  if (typeof raw !== 'string' || raw.trim() === '') return null;
+  return raw;
+}
+
 const VARS_HINT = 'Vars: {user} {user.tag} {user.id} {server} {memberCount} {mention}';
 
 interface SectionEditorProps {
@@ -124,6 +130,8 @@ interface SectionEditorProps {
   saving: boolean;
   onTest: (channelId?: string) => void;
   testing: boolean;
+  /** Show the separate welcome DM message field. Welcome only; goodbye has no separate DM text. */
+  showDmMessage?: boolean;
 }
 
 function SectionEditor({
@@ -137,6 +145,7 @@ function SectionEditor({
   saving,
   onTest,
   testing,
+  showDmMessage = false,
 }: SectionEditorProps) {
   const [draft, setDraft] = React.useState<WelcomeGoodbyeDto | null>(null);
   const [embedTitle, setEmbedTitle] = React.useState('');
@@ -181,6 +190,7 @@ function SectionEditor({
       channelId: draft!.channelId,
       message: draft!.message,
       dm: draft!.dm,
+      ...(showDmMessage ? { dmMessage: normalizeWelcomeDmMessage(draft!.dmMessage) } : {}),
       embed: buildWelcomeEmbed({
         existing: draft!.embed,
         title: embedTitle,
@@ -233,6 +243,17 @@ function SectionEditor({
               onCheckedChange={(v) => setDraft((p) => ({ ...p!, dm: v }))}
             />
           </div>
+
+          {showDmMessage ? (
+            <FormField label="DM message" hint={`Leave blank to use the channel message. ${VARS_HINT}`}>
+              <Textarea
+                value={draft.dmMessage ?? ''}
+                onChange={(e) => setDraft((p) => ({ ...p!, dmMessage: e.target.value || null }))}
+                rows={3}
+                maxLength={2000}
+              />
+            </FormField>
+          ) : null}
 
           <div className="space-y-3 rounded-md border border-border p-3">
             <p className="text-sm font-medium">Embed (optional)</p>
@@ -322,6 +343,7 @@ export function WelcomeGoodbyeTab({ guildId }: { guildId: string }) {
       <SectionEditor
         guildId={guildId}
         label="Welcome message"
+        showDmMessage
         data={welcome.data}
         isLoading={welcome.isLoading}
         error={welcome.error}

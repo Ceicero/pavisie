@@ -19,6 +19,8 @@ export interface WelcomeGoodbyeDto {
   message: string | null;
   embed: Record<string, unknown> | null;
   dm: boolean;
+  /** Separate welcome DM body. Null means the DM uses the channel message. Always null for goodbye. */
+  dmMessage: string | null;
 }
 
 export type VerificationMode = 'button' | 'modal' | 'captcha';

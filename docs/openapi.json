@@ -3549,6 +3549,11 @@
                   },
                   "dm": {
                     "type": "boolean"
+                  },
+                  "dmMessage": {
+                    "nullable": true,
+                    "type": "string",
+                    "maxLength": 2000
                   }
                 }
               }
@@ -3655,6 +3660,11 @@
                   },
                   "dm": {
                     "type": "boolean"
+                  },
+                  "dmMessage": {
+                    "nullable": true,
+                    "type": "string",
+                    "maxLength": 2000
                   }
                 }
               }

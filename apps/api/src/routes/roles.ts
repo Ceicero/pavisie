@@ -1,6 +1,6 @@
 import type { ZodFastifyInstance } from '../lib/http';
 import { z } from 'zod';
-import { AuditAction, NotFoundError, buildPaginated, paginate } from '@pavisie/core';
+import { AppError, AuditAction, NotFoundError, buildPaginated, paginate } from '@pavisie/core';
 import type { RolesConfig } from '@pavisie/plugins/roles/manifest';
 import type { Paginated, RolePanelDto } from '@pavisie/types';
 import type {
@@ -376,10 +376,13 @@ export default async function rolesRoutes(app: ZodFastifyInstance): Promise<void
       const guildId = request.guildId!;
       const session = request.session!;
       const current = await getRolesConfig(app, guildId);
+      const body = { ...request.body };
+      // Match `/welcome set`: a blank or whitespace-only DM message clears it; any other text is stored as typed.
+      if (typeof body.dmMessage === 'string' && body.dmMessage.trim() === '') body.dmMessage = null;
       const updated = await app.configStore.setConfig<RolesConfig>(
         guildId,
         ROLES_PLUGIN_ID,
-        { welcome: { ...current.welcome, ...request.body } },
+        { welcome: { ...current.welcome, ...body } },
         { id: session.userId, source: 'dashboard' },
       );
       await writeDashboardAudit(app.prisma, {
@@ -437,6 +440,13 @@ export default async function rolesRoutes(app: ZodFastifyInstance): Promise<void
       const guildId = request.guildId!;
       const session = request.session!;
       const current = await getRolesConfig(app, guildId);
+      // Goodbye has no separate DM text, so reject the field whenever it is present, including null or ''.
+      if (Object.prototype.hasOwnProperty.call(request.body, 'dmMessage')) {
+        throw new AppError('validation_error', 'dmMessage is only supported for welcome messages.', {
+          status: 400,
+          expose: true,
+        });
+      }
       const updated = await app.configStore.setConfig<RolesConfig>(
         guildId,
         ROLES_PLUGIN_ID,
