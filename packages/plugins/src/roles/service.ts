@@ -300,7 +300,15 @@ async function deliverWelcomeGoodbye(params: {
   if (section.dm && params.fetchUser) {
     const dmMessage = section.dmMessage;
     if (typeof dmMessage === 'string' || payload) {
-      const user = await params.fetchUser();
+      let user: { send: (payload: never) => Promise<unknown> } | null = null;
+      try {
+        user = await params.fetchUser();
+      } catch (err) {
+        ctx.logger.warn(
+          { err: err instanceof Error ? err.message : String(err), guildId: guild.id },
+          'roles: failed to fetch user for welcome/goodbye DM',
+        );
+      }
       if (user) {
         // A string dmMessage replaces the DM body and uses the same template vars as the channel post.
         // Null (the default) DMs that channel payload unchanged.

@@ -595,3 +595,84 @@ describe('deliverWelcomeGoodbye DM-only', () => {
     expect(result).toEqual({ sent: false, dmSent: false });
   });
 });
+
+describe('deliverWelcomeGoodbye when fetchUser rejects', () => {
+  const SECRET = 'Bot welcome-dm-token-must-not-be-logged';
+  const USER_ID = '999888777666555444';
+
+  function rejectingFetch(err: unknown) {
+    return async () => {
+      throw err;
+    };
+  }
+
+  async function deliverWithWarnLog(input: {
+    section: WelcomeGoodbyeConfig;
+    channel: { send: (payload: unknown) => Promise<unknown> } | null;
+    err: unknown;
+  }) {
+    const warnings: unknown[][] = [];
+    const result = await deliverWelcomeGoodbye({
+      ctx: {
+        logger: {
+          warn: (...args: unknown[]) => {
+            warnings.push(args);
+          },
+        },
+      } as never,
+      guild: { id: 'g-welcome', name: guild.name, memberCount: guild.memberCount } as Guild,
+      channel: input.channel as never,
+      member,
+      section: input.section,
+      fetchUser: rejectingFetch(input.err),
+    });
+    return { result, warnings };
+  }
+
+  it('keeps a successful channel post and logs only the error message and guild id', async () => {
+    const err = Object.assign(new Error('Unknown User'), {
+      token: SECRET,
+      request: { headers: { authorization: SECRET }, url: `https://discord.com/api/users/${USER_ID}` },
+    });
+    const channelSends: unknown[] = [];
+    const { result, warnings } = await deliverWithWarnLog({
+      section: welcomeSection({ message: 'Hello {user}', dm: true, dmMessage: 'Hey {user}' }),
+      channel: {
+        send: (payload: unknown) => {
+          channelSends.push(payload);
+          return Promise.resolve();
+        },
+      },
+      err,
+    });
+
+    expect(result).toEqual({ sent: true, dmSent: false });
+    expect(channelSends).toEqual([{ content: 'Hello alex', embeds: [] }]);
+    expect(warnings).toEqual([
+      [{ err: 'Unknown User', guildId: 'g-welcome' }, 'roles: failed to fetch user for welcome/goodbye DM'],
+    ]);
+    const serialized = JSON.stringify(warnings);
+    expect(serialized).not.toContain(SECRET);
+    expect(serialized).not.toContain(USER_ID);
+    expect(serialized).not.toContain('authorization');
+    expect(serialized).not.toContain('stack');
+  });
+
+  it('resolves dm-only delivery with dmSent false when fetchUser rejects a non-Error', async () => {
+    const leaked = { token: SECRET, userId: USER_ID, message: 'lookup failed' };
+    const { result, warnings } = await deliverWithWarnLog({
+      section: welcomeSection({ dm: true, dmMessage: 'Hey {mention}' }),
+      channel: null,
+      err: leaked,
+    });
+
+    expect(result).toEqual({ sent: false, dmSent: false });
+    expect(warnings).toEqual([
+      [{ err: String(leaked), guildId: 'g-welcome' }, 'roles: failed to fetch user for welcome/goodbye DM'],
+    ]);
+    const serialized = JSON.stringify(warnings);
+    expect(serialized).not.toContain(SECRET);
+    expect(serialized).not.toContain(USER_ID);
+    expect(serialized).not.toContain('lookup failed');
+  });
+});
