@@ -17,9 +17,9 @@ const SWEEP_MAX_PAGES = 10;
  */
 export const SWEEP_CURSOR_KEY = redisKey('moderation', 'sweep-cursor');
 /**
- * A cursor nobody renewed for this long is dropped, and the sweep starts again from the oldest case. Runs are 5
- * minutes apart, so only a worker that has been down a while loses its place, and starting over is then the safe
- * choice.
+ * Each capped run rewrites the cursor with a fresh TTL. A cursor left unwritten for this long is dropped, and the
+ * sweep starts again from the oldest case. Runs are 5 minutes apart, so only a worker that has been down a while
+ * loses its place, and starting over is then the safe choice.
  */
 const SWEEP_CURSOR_TTL_SECONDS = 60 * 60;
 
@@ -66,13 +66,17 @@ async function readCursor(ctx: PluginContext): Promise<SweepCursor | undefined> 
     if (Number.isNaN(expiresAt.getTime())) return undefined;
     return { expiresAt, id: parsed.id };
   } catch (err) {
-    ctx.logger.warn({ err: String(err) }, 'moderation: sweep could not read its cursor; starting from the oldest case');
+    ctx.logger.warn(
+      { err: String(err) },
+      'moderation: sweep could not read its cursor; starting from the oldest case',
+    );
     return undefined;
   }
 }
 
 /** `undefined` clears the cursor, so the next run starts from the oldest case. Errors are logged, not thrown: the
- * cases this run lifted are already closed, and the next run then starts from the oldest case. */
+ * cases this run lifted are already closed. A failed write leaves the previous cursor (until its TTL), so the next
+ * run may resume from that older position; every case is still reached within a cycle or two. */
 async function writeCursor(ctx: PluginContext, cursor: SweepCursor | undefined): Promise<void> {
   try {
     if (cursor) {
@@ -136,6 +140,8 @@ export const sweepJob: PluginJob<Record<string, never>> = {
     const now = new Date();
     // Resume where the last capped run stopped. Once a run reaches the newest overdue case it clears the cursor, so
     // the next run goes back to the oldest ones: every overdue case is retried once per cycle, however many fail.
+    // A case whose `expiresAt` sorts before the cursor (a duration edited into the past, a reopened case) waits for
+    // that wrap: about one extra run per 1000 overdue cases ahead of the cursor.
     let after = await readCursor(ctx);
     for (let page = 0; page < SWEEP_MAX_PAGES; page++) {
       // Oldest first, then keyset paging past the last row seen: rows that keep failing (Missing Permissions, an
