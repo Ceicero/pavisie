@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { PluginContext } from '../../sdk';
 import { createTestContext } from '../../sdk/testing';
 import { ModerationServiceImpl } from '../service';
+import { CHANNEL_ID, createFakeGuild } from './fakes';
 
 interface FakeAppealRow {
   id: string;
@@ -28,7 +29,12 @@ interface FakeCaseRow {
   expiredAt: Date | null;
 }
 
-function buildHarness() {
+interface HarnessOptions {
+  /** Configured appeals channel; with it, the guild is a real-permissions fake guild that has that channel. */
+  appealsChannelId?: string;
+}
+
+function buildHarness(options: HarnessOptions = {}) {
   const appeals = new Map<string, FakeAppealRow>();
   const cases = new Map<string, FakeCaseRow>();
   let nextAppealId = 1;
@@ -130,10 +136,22 @@ function buildHarness() {
     users: { fetch: vi.fn(async () => ({ id: 'u1', send: sendFn })) },
   } as unknown as PluginContext['client'];
 
-  const { ctx } = createTestContext({ config: {}, overrides: { prisma, client } });
+  const unbanFns = { banRemove: vi.fn(async () => undefined), memberUnban: vi.fn(async () => undefined) };
+  const fake = options.appealsChannelId ? createFakeGuild() : null;
+  if (fake) {
+    const fakeGuild = fake.guild as unknown as Record<string, unknown>;
+    fakeGuild.bans = { remove: unbanFns.banRemove };
+    (fakeGuild.members as Record<string, unknown>).unban = unbanFns.memberUnban;
+    (client.guilds as unknown as Record<string, unknown>).fetch = vi.fn(async () => fake.guild);
+  }
+
+  const { ctx } = createTestContext({
+    config: options.appealsChannelId ? { appealsChannelId: options.appealsChannelId } : {},
+    overrides: { prisma, client },
+  });
   const service = new ModerationServiceImpl(ctx);
 
-  return { service, appeals, cases, timeoutFn, sendFn, ctx };
+  return { service, appeals, cases, timeoutFn, sendFn, ctx, channel: fake?.channel, ...unbanFns };
 }
 
 /**
@@ -142,8 +160,8 @@ function buildHarness() {
  * use, or the `appeal-applied` Redis marker from an earlier test (which reuses the same `appeal-1` id, since
  * `nextAppealId` resets per harness) leaks into this one.
  */
-async function buildFlushedHarness() {
-  const harness = buildHarness();
+async function buildFlushedHarness(options: HarnessOptions = {}) {
+  const harness = buildHarness(options);
   await harness.ctx.redis.flushall();
   return harness;
 }
@@ -331,5 +349,155 @@ describe('appeal state transitions', () => {
 
     expect(await service.syncDashboardDecidedAppeals()).toBe(0);
     expect(timeoutFn).not.toHaveBeenCalled();
+  });
+});
+
+/** What the API's decide route leaves behind for the bot: a decided row, `reviewedAt` set, `effectsAppliedAt` null. */
+function dashboardDecide(
+  appeals: Map<string, FakeAppealRow>,
+  appealId: string,
+  status: 'ACCEPTED' | 'DENIED' = 'ACCEPTED',
+) {
+  appeals.set(appealId, {
+    ...appeals.get(appealId)!,
+    status,
+    reviewedBy: 'dashboard-user',
+    reviewedAt: new Date(),
+    decisionNote: 'From the dashboard.',
+  });
+}
+
+describe('dashboard appeal sync: BAN offer, failure isolation, lease fail-open', () => {
+  it('a dashboard-accepted BAN appeal posts the "Unban now" offer to the appeals channel and never unbans', async () => {
+    const { service, appeals, cases, channel, banRemove, memberUnban } = await buildFlushedHarness({
+      appealsChannelId: CHANNEL_ID,
+    });
+    cases.set('case-ban', {
+      id: 'case-ban',
+      guildId: 'g1',
+      caseNumber: 12,
+      type: 'BAN',
+      targetId: 'u1',
+      expiredAt: null,
+    });
+    const { appealId } = await service.openAppeal({
+      guildId: 'g1',
+      userId: 'u1',
+      caseId: 'case-ban',
+      content: 'x',
+      source: 'bot',
+    });
+    // openAppeal itself posts the staff review message; only what sync adds matters here.
+    const before = channel!.sent.length;
+    dashboardDecide(appeals, appealId);
+
+    expect(await service.syncDashboardDecidedAppeals()).toBe(1);
+
+    const offers = channel!.sent.slice(before) as {
+      content?: string;
+      components?: { components: { label: string; custom_id: string }[] }[];
+    }[];
+    expect(offers).toHaveLength(1);
+    const button = offers[0]!.components![0]!.components[0]!;
+    expect(button.label).toBe('Unban now');
+    expect(button.custom_id).toContain('appeal-unban');
+    expect(button.custom_id).toContain(appealId);
+    expect(offers[0]!.content).toContain('case #12');
+    expect(banRemove).not.toHaveBeenCalled();
+    expect(memberUnban).not.toHaveBeenCalled();
+    expect(appeals.get(appealId)?.effectsAppliedAt).toBeInstanceOf(Date);
+
+    // Applied once: a later tick must not post a second offer.
+    expect(await service.syncDashboardDecidedAppeals()).toBe(0);
+    expect(channel!.sent.slice(before)).toHaveLength(1);
+  });
+
+  it('one failing appeal does not block the next, stays unapplied, and is retried once the fault clears', async () => {
+    const { service, appeals, cases, ctx, timeoutFn } = await buildFlushedHarness();
+    for (const [id, num] of [
+      ['case-bad', 1],
+      ['case-good', 2],
+    ] as const) {
+      cases.set(id, {
+        id,
+        guildId: 'g1',
+        caseNumber: num,
+        type: 'TIMEOUT',
+        targetId: id === 'case-bad' ? 'u2' : 'u1',
+        expiredAt: null,
+      });
+    }
+    const bad = (
+      await service.openAppeal({
+        guildId: 'g1',
+        userId: 'u2',
+        caseId: 'case-bad',
+        content: 'x',
+        source: 'bot',
+      })
+    ).appealId;
+    const good = (
+      await service.openAppeal({
+        guildId: 'g1',
+        userId: 'u1',
+        caseId: 'case-good',
+        content: 'x',
+        source: 'bot',
+      })
+    ).appealId;
+    dashboardDecide(appeals, bad);
+    dashboardDecide(appeals, good);
+
+    // The failing appeal comes first in the pending list, so only per-appeal isolation lets the second one run.
+    expect([...appeals.keys()].indexOf(bad)).toBeLessThan([...appeals.keys()].indexOf(good));
+    let broken = true;
+    const realFind = ctx.prisma.moderationCase.findUnique.bind(ctx.prisma.moderationCase);
+    vi.spyOn(ctx.prisma.moderationCase, 'findUnique').mockImplementation(((args: {
+      where: { id: string };
+    }) => {
+      if (broken && args.where.id === 'case-bad') return Promise.reject(new Error('db down'));
+      return realFind(args as never);
+    }) as never);
+
+    expect(await service.syncDashboardDecidedAppeals()).toBe(1);
+    expect(appeals.get(good)?.effectsAppliedAt).toBeInstanceOf(Date);
+    expect(appeals.get(bad)?.effectsAppliedAt).toBeNull();
+    expect(timeoutFn).toHaveBeenCalledTimes(1);
+
+    // Still failing: retried, still not marked, and the already-applied one is not re-applied.
+    expect(await service.syncDashboardDecidedAppeals()).toBe(0);
+    expect(appeals.get(bad)?.effectsAppliedAt).toBeNull();
+
+    broken = false;
+    expect(await service.syncDashboardDecidedAppeals()).toBe(1);
+    expect(appeals.get(bad)?.effectsAppliedAt).toBeInstanceOf(Date);
+    expect(timeoutFn).toHaveBeenCalledTimes(2);
+    expect(await service.syncDashboardDecidedAppeals()).toBe(0);
+  });
+
+  it('still applies effects and marks them done when the Redis lease is unavailable (fail-open)', async () => {
+    const { service, appeals, cases, ctx, timeoutFn } = await buildFlushedHarness();
+    cases.set('case-1', {
+      id: 'case-1',
+      guildId: 'g1',
+      caseNumber: 3,
+      type: 'TIMEOUT',
+      targetId: 'u1',
+      expiredAt: null,
+    });
+    const { appealId } = await service.openAppeal({
+      guildId: 'g1',
+      userId: 'u1',
+      caseId: 'case-1',
+      content: 'x',
+      source: 'bot',
+    });
+    dashboardDecide(appeals, appealId);
+    vi.spyOn(ctx.redis, 'set').mockRejectedValue(new Error('redis down') as never);
+
+    expect(await service.syncDashboardDecidedAppeals()).toBe(1);
+    expect(timeoutFn).toHaveBeenCalledTimes(1);
+    expect(appeals.get(appealId)?.effectsAppliedAt).toBeInstanceOf(Date);
+    expect(await service.syncDashboardDecidedAppeals()).toBe(0);
   });
 });
