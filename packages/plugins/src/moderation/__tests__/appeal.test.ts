@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { PluginContext } from '../../sdk';
+import { buildCustomId } from '../../sdk/custom-id';
 import { createTestContext } from '../../sdk/testing';
 import { ModerationServiceImpl } from '../service';
 import { CHANNEL_ID, createFakeGuild } from './fakes';
@@ -85,15 +86,24 @@ function buildHarness(options: HarnessOptions = {}) {
     findUnique: async ({ where }: { where: { id: string } }) => appeals.get(where.id) ?? null,
     findMany: async ({
       where,
+      take,
     }: {
-      where: { status: { in: string[] }; effectsAppliedAt: null; reviewedAt: { gte: Date } };
+      where: { status: { in: string[] }; effectsAppliedAt: null; reviewedAt?: { gte: Date } };
+      orderBy?: { reviewedAt: 'asc' | 'desc' };
+      take?: number;
     }) =>
-      [...appeals.values()].filter(
-        (a) =>
-          where.status.in.includes(a.status) &&
-          a.effectsAppliedAt === where.effectsAppliedAt &&
-          (!a.reviewedAt || a.reviewedAt >= where.reviewedAt.gte),
-      ),
+      // Mirrors Prisma: `gte` never matches a null `reviewedAt`, rows are sorted by `reviewedAt` desc, and
+      // `take` caps the page. A missing window admits every row, so dropping it in the service shows up as
+      // too many rows rather than a TypeError here.
+      [...appeals.values()]
+        .filter(
+          (a) =>
+            where.status.in.includes(a.status) &&
+            a.effectsAppliedAt === where.effectsAppliedAt &&
+            (!where.reviewedAt || (a.reviewedAt !== null && a.reviewedAt >= where.reviewedAt.gte)),
+        )
+        .sort((a, b) => (b.reviewedAt?.getTime() ?? 0) - (a.reviewedAt?.getTime() ?? 0))
+        .slice(0, take ?? Infinity),
   };
 
   const moderationCase = {
@@ -357,12 +367,13 @@ function dashboardDecide(
   appeals: Map<string, FakeAppealRow>,
   appealId: string,
   status: 'ACCEPTED' | 'DENIED' = 'ACCEPTED',
+  reviewedAt: Date = new Date(),
 ) {
   appeals.set(appealId, {
     ...appeals.get(appealId)!,
     status,
     reviewedBy: 'dashboard-user',
-    reviewedAt: new Date(),
+    reviewedAt,
     decisionNote: 'From the dashboard.',
   });
 }
@@ -400,8 +411,7 @@ describe('dashboard appeal sync: BAN offer, failure isolation, lease fail-open',
     expect(offers).toHaveLength(1);
     const button = offers[0]!.components![0]!.components[0]!;
     expect(button.label).toBe('Unban now');
-    expect(button.custom_id).toContain('appeal-unban');
-    expect(button.custom_id).toContain(appealId);
+    expect(button.custom_id).toBe(buildCustomId('moderation', 'appeal-unban', appealId));
     expect(offers[0]!.content).toContain('case #12');
     expect(banRemove).not.toHaveBeenCalled();
     expect(memberUnban).not.toHaveBeenCalled();
@@ -445,11 +455,10 @@ describe('dashboard appeal sync: BAN offer, failure isolation, lease fail-open',
         source: 'bot',
       })
     ).appealId;
-    dashboardDecide(appeals, bad);
-    dashboardDecide(appeals, good);
-
-    // The failing appeal comes first in the pending list, so only per-appeal isolation lets the second one run.
-    expect([...appeals.keys()].indexOf(bad)).toBeLessThan([...appeals.keys()].indexOf(good));
+    // Sync works newest-first, so the failing appeal (decided later) is processed first: only per-appeal
+    // isolation lets the older one still run.
+    dashboardDecide(appeals, good, 'ACCEPTED', new Date(Date.now() - 60_000));
+    dashboardDecide(appeals, bad, 'ACCEPTED', new Date());
     let broken = true;
     const realFind = ctx.prisma.moderationCase.findUnique.bind(ctx.prisma.moderationCase);
     vi.spyOn(ctx.prisma.moderationCase, 'findUnique').mockImplementation(((args: {

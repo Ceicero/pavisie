@@ -390,7 +390,8 @@ describe('moderation appeals', () => {
       reviewedAt: null,
       decisionNote: null,
       createdAt: new Date(),
-    });
+      effectsAppliedAt: null,
+    } as FakeAppeal);
 
     const before = Date.now();
     const res = await app.inject({
@@ -401,6 +402,7 @@ describe('moderation appeals', () => {
     });
     const after = Date.now();
     expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ id: appealId, status, reviewedBy: USER_ID, decisionNote: note });
 
     const stored = store.appeals.get(appealId)! as FakeAppeal & { effectsAppliedAt?: Date | null };
     expect(stored.status).toBe(status);
@@ -409,7 +411,7 @@ describe('moderation appeals', () => {
     expect(stored.reviewedAt!.getTime()).toBeGreaterThanOrEqual(before);
     expect(stored.reviewedAt!.getTime()).toBeLessThanOrEqual(after);
     expect(stored.decisionNote).toBe(note);
-    expect(stored.effectsAppliedAt ?? null).toBeNull();
+    expect(stored).toHaveProperty('effectsAppliedAt', null);
     await app.close();
   });
 
