@@ -1,8 +1,8 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Job } from 'bullmq';
 import { redisKey } from '@pavisie/core';
 import { createTestContext } from '../../../sdk/testing';
-import { sweepJob } from '../sweep';
+import { SWEEP_CURSOR_KEY, sweepJob } from '../sweep';
 
 const GUILD_ID = '111111111111111111';
 const ROLE_ID = '333333333333333333';
@@ -26,6 +26,14 @@ function sameWhere(where: { id: string; expiredAt?: unknown }): string {
 }
 
 const job = { data: {} } as unknown as Job<Record<string, never>>;
+
+// ioredis-mock instances share data within the process, so a cursor stored by one test would leak into the next.
+const cleaner = createTestContext().redis;
+async function clearSweepCursor(): Promise<void> {
+  await cleaner.del(SWEEP_CURSOR_KEY);
+}
+beforeEach(clearSweepCursor);
+afterEach(clearSweepCursor);
 
 /**
  * `members` maps a target id to what `guild.members.fetch` does for it: an Error is thrown, anything else
@@ -219,6 +227,90 @@ describe('sweepJob — overdue BAN', () => {
     const { ctx, findMany: fm } = buildBans([], { superseded: true, findMany });
     await sweepJob.processor(ctx, job);
     expect(fm).toHaveBeenCalledTimes(10);
+  });
+
+  describe('sweep cursor', () => {
+    const fullPage = (prefix: string, expiresAt: Date) =>
+      Array.from({ length: 100 }, (_, i) =>
+        banCase(`${prefix}-${String(i).padStart(3, '0')}`, `u-${i}`, expiresAt),
+      );
+    const cappedFindMany = (lastExpiresAt: Date) => {
+      let page = 0;
+      return vi.fn(async () => {
+        page += 1;
+        return fullPage(`p${page}`, page === 10 ? lastExpiresAt : new Date(Date.now() - 10_000));
+      });
+    };
+    const LAST_EXPIRES_AT = new Date(Date.now() - 5000);
+
+    async function runCapped() {
+      const { ctx } = buildBans([], { superseded: true, findMany: cappedFindMany(LAST_EXPIRES_AT) });
+      await sweepJob.processor(ctx, job);
+      return ctx;
+    }
+
+    it('stores the last row of the 10th page with a TTL when the page cap is hit', async () => {
+      const ctx = await runCapped();
+      const raw = await ctx.redis.get(SWEEP_CURSOR_KEY);
+      expect(raw).not.toBeNull();
+      expect(JSON.parse(raw!)).toEqual({ expiresAt: LAST_EXPIRES_AT.toISOString(), id: 'p10-099' });
+      expect(await ctx.redis.ttl(SWEEP_CURSOR_KEY)).toBeGreaterThan(0);
+    });
+
+    it('resumes the next run after the stored cursor', async () => {
+      await runCapped();
+      const { ctx, findMany } = buildBans([]);
+      await sweepJob.processor(ctx, job);
+      expect(findMany.mock.calls[0]?.[0]).toMatchObject({
+        where: {
+          OR: [{ expiresAt: { gt: LAST_EXPIRES_AT } }, { expiresAt: LAST_EXPIRES_AT, id: { gt: 'p10-099' } }],
+        },
+      });
+    });
+
+    it('deletes the cursor when a run reaches a short page, so the next run starts from the oldest case', async () => {
+      const capped = await runCapped();
+      expect(await capped.redis.get(SWEEP_CURSOR_KEY)).not.toBeNull();
+      const finishing = buildBans([], { findMany: vi.fn().mockResolvedValueOnce([banCase('z-0', 'u-z')]) });
+      await sweepJob.processor(finishing.ctx, job);
+      expect(await finishing.ctx.redis.get(SWEEP_CURSOR_KEY)).toBeNull();
+
+      const { ctx, findMany } = buildBans([]);
+      await sweepJob.processor(ctx, job);
+      expect(findMany.mock.calls[0]?.[0].where.OR).toBeUndefined();
+    });
+
+    it.each([
+      ['not JSON', 'not json{'],
+      ['missing id', JSON.stringify({ expiresAt: new Date().toISOString() })],
+      ['missing expiresAt', JSON.stringify({ id: 'x' })],
+      ['non-string fields', JSON.stringify({ expiresAt: 123, id: 5 })],
+      ['invalid date', JSON.stringify({ expiresAt: 'garbage', id: 'x' })],
+    ])('starts from the oldest case when the stored cursor is malformed (%s)', async (_name, value) => {
+      const { ctx, findMany } = buildBans([banCase('a-0', 'u-0')], { superseded: true });
+      await ctx.redis.set(SWEEP_CURSOR_KEY, value);
+      await expect(sweepJob.processor(ctx, job)).resolves.toBeUndefined();
+      expect(findMany.mock.calls[0]?.[0].where.OR).toBeUndefined();
+    });
+
+    it('starts from the oldest case and still processes rows when reading the cursor fails', async () => {
+      await runCapped();
+      const { ctx, findMany, expiredIds } = buildBans([banCase('a-0', 'u-0')], { superseded: true });
+      vi.spyOn(ctx.redis, 'get').mockRejectedValue(new Error('redis down'));
+      await expect(sweepJob.processor(ctx, job)).resolves.toBeUndefined();
+      expect(findMany.mock.calls[0]?.[0].where.OR).toBeUndefined();
+      expect(expiredIds).toEqual(['a-0']);
+    });
+
+    it('does not throw when saving the cursor fails after a capped run', async () => {
+      const { ctx, findMany } = buildBans([], {
+        superseded: true,
+        findMany: cappedFindMany(LAST_EXPIRES_AT),
+      });
+      vi.spyOn(ctx.redis, 'set').mockRejectedValue(new Error('redis down'));
+      await expect(sweepJob.processor(ctx, job)).resolves.toBeUndefined();
+      expect(findMany).toHaveBeenCalledTimes(10);
+    });
   });
 });
 

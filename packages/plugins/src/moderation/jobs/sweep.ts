@@ -1,4 +1,4 @@
-import { AppError } from '@pavisie/core';
+import { AppError, redisKey } from '@pavisie/core';
 import type { PluginContext, PluginJob } from '../../sdk';
 import { ModerationServiceImpl } from '../service';
 import { liftTempBan, type BanCaseRow } from './ban-expiry';
@@ -9,6 +9,24 @@ import { withExpiryClaim } from './expiry-claim';
 const SWEEP_BATCH = 100;
 /** Upper bound on pages per run, so one run stays bounded even with a large backlog. */
 const SWEEP_MAX_PAGES = 10;
+
+/**
+ * Where a run that hit the page cap stopped, so the next run carries on from there instead of starting over at the
+ * oldest overdue case. Without it, more than `SWEEP_BATCH * SWEEP_MAX_PAGES` cases that keep failing (Missing
+ * Permissions, a guild the bot left) fill every run, and newer overdue cases behind them are never reached.
+ */
+export const SWEEP_CURSOR_KEY = redisKey('moderation', 'sweep-cursor');
+/**
+ * Each capped run rewrites the cursor with a fresh TTL. A cursor left unwritten for this long is dropped, and the
+ * sweep starts again from the oldest case. Runs are 5 minutes apart, so only a worker that has been down a while
+ * loses its place, and starting over is then the safe choice.
+ */
+const SWEEP_CURSOR_TTL_SECONDS = 60 * 60;
+
+interface SweepCursor {
+  expiresAt: Date;
+  id: string;
+}
 
 interface SweepRow extends BanCaseRow {
   type: string;
@@ -34,6 +52,45 @@ async function sweepRow(ctx: PluginContext, service: ModerationServiceImpl, row:
       { err: String(err), caseId: row.id },
       'moderation: sweep job failed to reverse an overdue case',
     );
+  }
+}
+
+/** A Redis error or an unreadable value starts from the oldest case: the sweep as it was before the cursor. */
+async function readCursor(ctx: PluginContext): Promise<SweepCursor | undefined> {
+  try {
+    const raw = await ctx.redis.get(SWEEP_CURSOR_KEY);
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as { expiresAt?: unknown; id?: unknown };
+    if (typeof parsed.expiresAt !== 'string' || typeof parsed.id !== 'string') return undefined;
+    const expiresAt = new Date(parsed.expiresAt);
+    if (Number.isNaN(expiresAt.getTime())) return undefined;
+    return { expiresAt, id: parsed.id };
+  } catch (err) {
+    ctx.logger.warn(
+      { err: String(err) },
+      'moderation: sweep could not read its cursor; starting from the oldest case',
+    );
+    return undefined;
+  }
+}
+
+/** `undefined` clears the cursor, so the next run starts from the oldest case. Errors are logged, not thrown: the
+ * cases this run lifted are already closed. A failed write leaves the previous cursor (until its TTL), so the next
+ * run may resume from that older position; every case is still reached within a cycle or two. */
+async function writeCursor(ctx: PluginContext, cursor: SweepCursor | undefined): Promise<void> {
+  try {
+    if (cursor) {
+      await ctx.redis.set(
+        SWEEP_CURSOR_KEY,
+        JSON.stringify({ expiresAt: cursor.expiresAt.toISOString(), id: cursor.id }),
+        'EX',
+        SWEEP_CURSOR_TTL_SECONDS,
+      );
+    } else {
+      await ctx.redis.del(SWEEP_CURSOR_KEY);
+    }
+  } catch (err) {
+    ctx.logger.warn({ err: String(err) }, 'moderation: sweep could not save its cursor');
   }
 }
 
@@ -81,7 +138,11 @@ export const sweepJob: PluginJob<Record<string, never>> = {
   async processor(ctx) {
     const service = new ModerationServiceImpl(ctx);
     const now = new Date();
-    let after: { expiresAt: Date; id: string } | undefined;
+    // Resume where the last capped run stopped. Once a run reaches the newest overdue case it clears the cursor, so
+    // the next run goes back to the oldest ones: every overdue case is retried once per cycle, however many fail.
+    // A case whose `expiresAt` sorts before the cursor (a duration edited into the past, a reopened case) waits for
+    // that wrap: about one extra run per 1000 overdue cases ahead of the cursor.
+    let after = await readCursor(ctx);
     for (let page = 0; page < SWEEP_MAX_PAGES; page++) {
       // Oldest first, then keyset paging past the last row seen: rows that keep failing (Missing Permissions, an
       // outage) stay behind the key instead of filling every batch and hiding newer overdue cases.
@@ -107,8 +168,13 @@ export const sweepJob: PluginJob<Record<string, never>> = {
         await sweepRow(ctx, service, row);
       }
       const last = overdue.at(-1);
-      if (overdue.length < SWEEP_BATCH || !last?.expiresAt) return;
+      if (overdue.length < SWEEP_BATCH || !last?.expiresAt) {
+        await writeCursor(ctx, undefined);
+        return;
+      }
       after = { expiresAt: last.expiresAt, id: last.id };
     }
+    // Page cap reached with more rows possibly left: the next run continues after the last row seen.
+    await writeCursor(ctx, after);
   },
 };
