@@ -105,8 +105,12 @@ triggering warning, with reason `"Automatic escalation: reached N active warning
 
 `/mod timeout` and `/mod ban <duration>` schedule a one-shot BullMQ job (`moderation.expire`, `jobId: case-<id>`,
 delayed by the duration) that reverses the action. A repeatable sweep (`moderation.sweep`, every 5 minutes)
-catches anything the delayed job missed (a Redis flush, worker downtime) by scanning for `TIMEOUT`/`BAN` cases
-whose `expiresAt` has passed but `expiredAt` is still null.
+catches anything the delayed job missed (a Redis flush, worker downtime) by scanning for `TIMEOUT`, `BAN` and
+timed `ROLE_ADD` (enforcer mute) cases whose `expiresAt` has passed but `expiredAt` is still null. It reads oldest
+first, 100 cases per page and at most 10 pages per run. A run that hits the page cap saves where it stopped in
+Redis (`pavisie:moderation:sweep-cursor`, 1h TTL) and the next run continues from there; a run that reaches the newest
+overdue case clears it, so cases that keep failing are retried once per cycle without hiding newer ones. If Redis
+is unavailable or the stored value is unreadable, the run starts from the oldest case.
 
 Expiry never undoes a newer punishment:
 

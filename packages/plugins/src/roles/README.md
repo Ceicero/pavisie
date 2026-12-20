@@ -25,9 +25,12 @@ member verification (instant button, staff-approved modal, or CAPTCHA). Disabled
 
 ## Config keys (`config.roles`)
 
-`allowElevatedRoles`, `welcome{enabled,channelId,message,embed,dm}`, `goodbye{...same...}`, `rulesText`, `rulesRoleId`,
+`allowElevatedRoles`, `welcome{enabled,channelId,message,embed,dm,dmMessage}`, `goodbye{...same...}`, `rulesText`, `rulesRoleId`,
 `steps[{id,label}]`, `verification{mode,questions[],verifiedRoleId,staffChannelId,minAccountAgeDays,underageAction,quarantineRoleId}`,
 `rolePersistence{enabled,maxDays}`, `autoRoles{enabled,roleIds[≤5],botRoleIds[≤3],delaySeconds(0..604800)}`.
+
+`welcome.dmMessage` is a separate welcome DM body (`/welcome set dm_message:`); null means the DM reuses the
+channel message. `/goodbye set` has no such option, so it stays null for goodbye.
 
 ## Auto-roles on join
 
