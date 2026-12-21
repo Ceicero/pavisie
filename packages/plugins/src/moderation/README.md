@@ -93,7 +93,7 @@ Every moderation action writes exactly one `AuditLog` row, and only when the act
   target, moderator and action type, so the missing record can be reconstructed.
 - An **unban** is also recorded later in that case, because repeating it cannot help (Discord answers Unknown
   Ban). The `moderation.record-unban` job retries the write for about 5.7 hours, with the case id chosen up front
-  so it is never recorded twice, and the moderator is told the member is unbanned and the case will follow.
+  so it is never recorded twice, and the moderator is told the unban worked. If every retry fails, only the logged error is left.
 
 `__tests__/audit-trail.test.ts` injects a failure at each of these points.
 

@@ -1,6 +1,7 @@
-import { NotFoundError, PermissionError } from '@pavisie/core';
+import { AppError, NotFoundError, PermissionError } from '@pavisie/core';
 import { infoEmbed, successEmbed, type ComponentHandler } from '../../sdk';
 import { expectButton, expectModal, moderationService } from '../commands/shared';
+import { UNBAN_RECORD_PENDING } from '../service';
 
 class AppealAlreadyDecidedError extends PermissionError {
   constructor() {
@@ -84,17 +85,26 @@ const appealUnbanHandler: ComponentHandler = {
     // unban() can wait up to 3s for the member's ban lease, which alone would use up Discord's acknowledgement window.
     await interaction.deferUpdate();
     const service = moderationService(c.ctx);
-    await service.unban({
-      guildId: c.guildId,
-      targetId: appeal.userId,
-      moderatorId: c.interaction.user.id,
-      reason: `Appeal ${appeal.id} accepted`,
-      source: 'BOT',
-    });
+    let recordPending: AppError | undefined;
+    try {
+      await service.unban({
+        guildId: c.guildId,
+        targetId: appeal.userId,
+        moderatorId: c.interaction.user.id,
+        reason: `Appeal ${appeal.id} accepted`,
+        source: 'BOT',
+      });
+    } catch (err) {
+      if (!(err instanceof AppError && err.code === UNBAN_RECORD_PENDING)) throw err;
+      recordPending = err;
+    }
+    // The ban is gone in both cases, so the button must go too: a second click would only get Unknown Ban.
     await interaction.editReply({
       content: `${interaction.message.content}\n\n✅ Unbanned by <@${c.interaction.user.id}>.`,
       components: [],
     });
+    // Still tell the moderator who clicked that the case will follow.
+    if (recordPending) throw recordPending;
   },
 };
 

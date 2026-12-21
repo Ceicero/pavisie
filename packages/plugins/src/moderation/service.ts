@@ -231,6 +231,13 @@ export interface RecordUnbanJobData {
   source: CreateModerationCaseInput['source'];
 }
 
+/** Marks a case the `record-unban` job wrote after the fact. */
+const RECORDED_LATE = { recordedLate: true } as const;
+
+function isRecordedLate(metadata: unknown): boolean {
+  return (metadata as { recordedLate?: unknown } | null)?.recordedLate === true;
+}
+
 /** Lets a caller fix the case's identity up front instead of taking the database defaults. */
 interface CreateCaseOptions {
   id?: string;
@@ -1047,11 +1054,11 @@ export class ModerationServiceImpl implements ModerationService {
     sinceCaseNumber: number,
     isBanned: () => Promise<boolean | null>,
   ): Promise<boolean> {
-    let newerUnbans: { source: string }[];
+    let newerUnbans: { source: string; metadata: unknown }[];
     try {
       newerUnbans = await this.ctx.prisma.moderationCase.findMany({
         where: { guildId, targetId, type: 'UNBAN', deletedAt: null, caseNumber: { gt: sinceCaseNumber } },
-        select: { source: true },
+        select: { source: true, metadata: true },
       });
     } catch (err) {
       this.ctx.logger.warn(
@@ -1060,6 +1067,8 @@ export class ModerationServiceImpl implements ModerationService {
       );
       return true;
     }
+    // A case the `record-unban` job wrote late has a new number but describes an unban from before this ban.
+    newerUnbans = newerUnbans.filter((row) => row.source === 'SYSTEM' || !isRecordedLate(row.metadata));
     if (newerUnbans.some((row) => row.source !== 'SYSTEM')) return false;
     if (newerUnbans.length === 0 && (await isBanned()) === false) return false;
     return true;
@@ -1361,7 +1370,7 @@ export class ModerationServiceImpl implements ModerationService {
       if (!queued) throw err;
       throw new AppError(
         UNBAN_RECORD_PENDING,
-        'The member was unbanned, but the case could not be saved yet. It will be recorded automatically, so there is no need to unban them again.',
+        'The member was unbanned, but the case could not be saved yet. The bot will keep trying to record it, so there is no need to unban them again.',
         { status: 503, expose: true },
       );
     }
@@ -1406,8 +1415,9 @@ export class ModerationServiceImpl implements ModerationService {
    * reply was lost) is not written again. Never touches Discord, so a ban placed since then stays in place, and its
    * BAN case stays open because only cases from before the unban are closed.
    *
-   * Takes the member's ban lease, so this cannot look like a fresh unban to a ban that is still in progress (see
-   * `shouldReapplyBan`). A busy lease or a failed write throws, and the job is retried.
+   * Runs under the member's ban lease, so it never interleaves with a ban or unban in progress. A busy lease or a
+   * failed write throws, and the job is retried. The case is marked `recordedLate` so `shouldReapplyBan` does not
+   * take it for a fresh unban.
    */
   async recordLiftedBan(data: RecordUnbanJobData): Promise<void> {
     const { guildId, targetId } = data;
@@ -1421,7 +1431,10 @@ export class ModerationServiceImpl implements ModerationService {
           select: { id: true },
         });
         if (!existing) {
-          await this.createCase(this.unbanCaseInput(data), { id: data.caseId, createdAt: liftedAt });
+          await this.createCase(
+            { ...this.unbanCaseInput(data), metadata: RECORDED_LATE },
+            { id: data.caseId, createdAt: liftedAt },
+          );
         }
         await this.ctx.prisma.moderationCase.updateMany({
           where: {

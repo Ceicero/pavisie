@@ -205,6 +205,7 @@ describe('an unban Discord applied but the database could not record', () => {
       reason: 'served their time',
       source: 'BOT',
       createdAt: new Date(liftedAt),
+      metadata: { recordedLate: true },
     });
     expect(w.state.audits).toHaveLength(1);
     expect(w.state.audits[0]).toMatchObject({ targetId: caseId, actorId: MODERATOR_ID });
