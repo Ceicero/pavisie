@@ -134,6 +134,7 @@ describe('integrations page connections error states', () => {
 });
 
 import { ProviderCard, watchCountLabel } from '../src/components/dashboard/integrations/provider-card';
+import { AlertsList } from '../src/components/dashboard/integrations/alerts-list';
 
 const ALERTS_ERROR = 'alerts failed';
 const ALERTS_KEY = integrationsQueryKeys.alerts(GUILD);
@@ -191,11 +192,12 @@ describe('integrations page alerts error states', () => {
       setQueryErrorKeepingData(client, ALERTS_KEY, new Error(ALERTS_ERROR));
     });
     expect(html).toContain('2 watches');
-    // The AlertsList on the default Alerts tab shows its ErrorState whenever its query has an error, even
-    // with cached data (pre-existing behavior, out of scope). So check the Providers card itself: no
-    // "Something went wrong" count, and only the AlertsList retry, not the Providers card retry row.
-    expect(html).not.toContain('text-muted-foreground">Something went wrong<');
-    expect(count(html, 'Try again')).toBe(1);
+    // The Providers card keeps its count, and the AlertsList on the default Alerts tab keeps its cached
+    // rows, so neither shows an error or a retry.
+    expect(html).not.toContain('Something went wrong');
+    expect(html).not.toContain(ALERTS_ERROR);
+    expect(html).not.toContain('Try again');
+    expect(html).toContain('Remove');
   });
 
   it('still shows "0 watches" when alerts load with no watches', () => {
@@ -231,5 +233,47 @@ describe('integrations page alerts error states', () => {
     expect(html).toContain('Something went wrong');
     expect(html).not.toContain('watches');
     expect(html).toContain('Add watch');
+  });
+});
+
+describe('AlertsList cached data on refetch error', () => {
+  function renderList(setup: (client: QueryClient) => void): string {
+    const client = new QueryClient({
+      defaultOptions: {
+        queries: {
+          retry: false,
+          retryOnMount: false,
+          refetchOnMount: false,
+          refetchOnWindowFocus: false,
+          staleTime: Infinity,
+        },
+      },
+    });
+    setup(client);
+    return renderToStaticMarkup(
+      createElement(QueryClientProvider, { client }, createElement(AlertsList, { guildId: GUILD })),
+    );
+  }
+
+  it('keeps the cached alert rows and shows no ErrorState when a refetch fails', () => {
+    const html = renderList((client) => {
+      client.setQueryData(ALERTS_KEY, [{ ...alertWatchFixture, target: 'cached-target' }]);
+      setQueryErrorKeepingData(client, ALERTS_KEY, new Error(ALERTS_ERROR));
+    });
+    expect(html).toContain('cached-target');
+    expect(html).toContain('Remove');
+    expect(html).not.toContain('role="alert"');
+    expect(html).not.toContain(ALERTS_ERROR);
+    expect(html).not.toContain('Try again');
+  });
+
+  it('still shows ErrorState with Try again when alerts fail with no data', () => {
+    const html = renderList((client) => {
+      setQueryError(client, ALERTS_KEY, new Error(ALERTS_ERROR));
+    });
+    expect(html).toContain('role="alert"');
+    expect(html).toContain(ALERTS_ERROR);
+    expect(html).toContain('Try again');
+    expect(html).not.toContain('Remove');
   });
 });
