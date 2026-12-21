@@ -32,7 +32,8 @@ export function AlertsList({ guildId }: { guildId: string }) {
   const { toast } = useToast();
   const [pendingDelete, setPendingDelete] = React.useState<string | null>(null);
 
-  if (error) return <ErrorState error={error} onRetry={() => refetch()} />;
+  // A failed background refetch keeps the cached alerts; only show the error when nothing is loaded.
+  if (error && !data) return <ErrorState error={error} onRetry={() => refetch()} />;
   if (isLoading) {
     return (
       <div className="space-y-2">
