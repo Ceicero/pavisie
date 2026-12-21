@@ -215,6 +215,28 @@ export interface UnbanOptions {
   callerHoldsBanLease?: boolean;
 }
 
+/** Error code `unban()` throws when Discord lifted the ban but the UNBAN case is still waiting to be written. */
+export const UNBAN_RECORD_PENDING = 'unban_record_pending';
+
+/** A `record-unban` job: an unban Discord has already applied, whose case and audit row could not be written. */
+export interface RecordUnbanJobData {
+  /** The id the UNBAN case gets, chosen before the first write, so no number of retries can record it twice. */
+  caseId: string;
+  /** ISO time the ban was lifted on Discord. */
+  liftedAt: string;
+  guildId: string;
+  targetId: string;
+  moderatorId: string;
+  reason?: string;
+  source: CreateModerationCaseInput['source'];
+}
+
+/** Lets a caller fix the case's identity up front instead of taking the database defaults. */
+interface CreateCaseOptions {
+  id?: string;
+  createdAt?: Date;
+}
+
 export interface PurgeInput {
   guildId: string;
   channelId: string;
@@ -446,7 +468,10 @@ export class ModerationServiceImpl implements ModerationService {
   // ServiceMap.moderation contract
   // ---------------------------------------------------------------------
 
-  async createCase(input: CreateModerationCaseInput): Promise<ModerationCase> {
+  async createCase(
+    input: CreateModerationCaseInput,
+    options: CreateCaseOptions = {},
+  ): Promise<ModerationCase> {
     const expiresAt = input.durationMs ? new Date(Date.now() + input.durationMs) : null;
 
     // The case and its audit row are written in ONE transaction: a case can never exist without exactly one
@@ -456,6 +481,8 @@ export class ModerationServiceImpl implements ModerationService {
       this.ctx.prisma.$transaction(async (tx) => {
         const created = await tx.moderationCase.create({
           data: {
+            ...(options.id ? { id: options.id } : {}),
+            ...(options.createdAt ? { createdAt: options.createdAt } : {}),
             guildId: input.guildId,
             caseNumber,
             type: input.type,
@@ -542,9 +569,12 @@ export class ModerationServiceImpl implements ModerationService {
    * Records the case (and its audit row) for an action Discord has ALREADY applied. If that write fails, the
    * action happened with no record, so this logs everything needed to reconstruct it before rethrowing.
    */
-  private async recordAppliedAction(input: CreateModerationCaseInput): Promise<ModerationCase> {
+  private async recordAppliedAction(
+    input: CreateModerationCaseInput,
+    options: CreateCaseOptions = {},
+  ): Promise<ModerationCase> {
     try {
-      return await this.createCase(input);
+      return await this.createCase(input, options);
     } catch (err) {
       this.ctx.logger.error(
         {
@@ -1290,6 +1320,9 @@ export class ModerationServiceImpl implements ModerationService {
    * holds the member's ban lease, this takes it (waiting briefly for an in-flight ban or expiry), so a moderator's
    * unban cannot land between another ban's Discord call and its case write, which would leave that BAN case open
    * on an unbanned member. Fails open when Redis errors, like `ban()`.
+   *
+   * If the ban is lifted but the case cannot be written, the write is handed to the `record-unban` job and this
+   * throws `UNBAN_RECORD_PENDING`: running the unban again would only get Unknown Ban from Discord.
    */
   async unban(input: UnbanInput, options: UnbanOptions = {}): Promise<ModerationCase> {
     if (options.callerHoldsBanLease) return this.unbanUnderLease(input);
@@ -1302,6 +1335,8 @@ export class ModerationServiceImpl implements ModerationService {
   private async unbanUnderLease(input: UnbanInput): Promise<ModerationCase> {
     const guild = await this.fetchGuild(input.guildId);
     await guild.bans.remove(input.targetId, input.reason);
+    const liftedAt = new Date();
+    const caseId = randomUUID();
     // Discord has already applied this. Marking the older case expired is bookkeeping and must not stop the
     // new case from being recorded.
     await this.markExpiredForActiveBan(input.guildId, input.targetId).catch((err: unknown) =>
@@ -1311,7 +1346,29 @@ export class ModerationServiceImpl implements ModerationService {
       ),
     );
 
-    return this.recordAppliedAction({
+    try {
+      return await this.recordAppliedAction(this.unbanCaseInput(input), { id: caseId });
+    } catch (err) {
+      const queued = await this.queueUnbanRecord({
+        caseId,
+        liftedAt: liftedAt.toISOString(),
+        guildId: input.guildId,
+        targetId: input.targetId,
+        moderatorId: input.moderatorId,
+        reason: input.reason,
+        source: input.source,
+      });
+      if (!queued) throw err;
+      throw new AppError(
+        UNBAN_RECORD_PENDING,
+        'The member was unbanned, but the case could not be saved yet. It will be recorded automatically, so there is no need to unban them again.',
+        { status: 503, expose: true },
+      );
+    }
+  }
+
+  private unbanCaseInput(input: UnbanInput): CreateModerationCaseInput {
+    return {
       guildId: input.guildId,
       type: 'UNBAN',
       targetId: input.targetId,
@@ -1319,7 +1376,67 @@ export class ModerationServiceImpl implements ModerationService {
       reason: input.reason,
       source: input.source,
       dmUser: false,
-    });
+    };
+  }
+
+  /** Hands an unban's missing record to the `record-unban` job. False (logged) when it could not be queued. */
+  private async queueUnbanRecord(data: RecordUnbanJobData): Promise<boolean> {
+    try {
+      await this.ctx.queue('record-unban').add('record-unban', data, {
+        jobId: `unban-${data.caseId}`,
+        // Doubling from 10s, the last retry is about 5.7 hours after the first run, to outlast a database outage.
+        delay: 10_000,
+        attempts: 12,
+        backoff: { type: 'exponential', delay: 10_000 },
+        removeOnComplete: true,
+      });
+      return true;
+    } catch (err) {
+      this.ctx.logger.error(
+        { err: String(err), guildId: data.guildId, targetId: data.targetId },
+        'moderation: could not queue the missing unban record',
+      );
+      return false;
+    }
+  }
+
+  /**
+   * Writes the UNBAN case and audit row for an unban Discord applied earlier, and closes the BAN cases it lifted.
+   * Safe to repeat: a case that is already there (an earlier attempt, or a first write that committed although its
+   * reply was lost) is not written again. Never touches Discord, so a ban placed since then stays in place, and its
+   * BAN case stays open because only cases from before the unban are closed.
+   *
+   * Takes the member's ban lease, so this cannot look like a fresh unban to a ban that is still in progress (see
+   * `shouldReapplyBan`). A busy lease or a failed write throws, and the job is retried.
+   */
+  async recordLiftedBan(data: RecordUnbanJobData): Promise<void> {
+    const { guildId, targetId } = data;
+    const liftedAt = new Date(data.liftedAt);
+    await this.withBanLease(
+      guildId,
+      targetId,
+      async () => {
+        const existing = await this.ctx.prisma.moderationCase.findUnique({
+          where: { id: data.caseId },
+          select: { id: true },
+        });
+        if (!existing) {
+          await this.createCase(this.unbanCaseInput(data), { id: data.caseId, createdAt: liftedAt });
+        }
+        await this.ctx.prisma.moderationCase.updateMany({
+          where: {
+            guildId,
+            targetId,
+            type: 'BAN',
+            expiredAt: null,
+            deletedAt: null,
+            createdAt: { lte: liftedAt },
+          },
+          data: { expiredAt: liftedAt },
+        });
+      },
+      { waitMs: BAN_LEASE_WAIT_MS },
+    );
   }
 
   private async markExpiredForActiveBan(guildId: string, targetId: string): Promise<void> {
