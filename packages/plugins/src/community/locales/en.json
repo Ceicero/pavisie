@@ -190,6 +190,7 @@
     "channelGone": "That channel was deleted.",
     "infoChannelGone": "deleted",
     "cantPost": "I couldn't post that tag here. I'm missing permission to view the channel, send messages, or embed links there.",
+    "emptyRendered": "This tag rendered empty — pass `args` when using it or edit the tag.",
     "staffOnlyNoTrigger": "`{name}` is staff-only, and staff-only tags cannot be auto-responders. Turn off staff-only first (dashboard), or leave this tag's trigger mode as none.",
     "triggerCleared": "Auto-responder removed from tag `{name}`.",
     "triggerSet": "Tag `{name}` will now reply when a message {mode} \"{phrase}\" ({where}).",

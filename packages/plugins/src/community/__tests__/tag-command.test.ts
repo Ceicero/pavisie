@@ -141,6 +141,8 @@ function buildShowContext(opts: {
   tag?: typeof tagRow | null;
   tagsEnabled?: boolean;
   redis?: Redis;
+  /** `/tag show` `args` option. `undefined` means the option was omitted. */
+  args?: string | null;
 }) {
   const guildId = opts.guildId ?? GUILD_ID;
   const userId = opts.userId ?? 'member-1';
@@ -158,7 +160,8 @@ function buildShowContext(opts: {
     options: {
       getSubcommand: () => 'show',
       getString: (name: string, required?: boolean) => {
-        if (name === 'name') return 'rules';
+        if (name === 'name') return tag?.name ?? 'rules';
+        if (name === 'args') return opts.args === undefined ? null : opts.args;
         if (required) throw new Error(`missing string ${name}`);
         return null;
       },
@@ -353,6 +356,48 @@ describe('/tag show — per-user cooldown', () => {
     const enabled = buildShowContext({ userId, redis: disabled.redis });
     await tagCommand.execute(enabled.c);
     expectTagPosted(enabled.replies, enabled.updates);
+  });
+});
+
+describe('/tag show — {args} substitution', () => {
+  beforeEach(async () => {
+    await new RedisMock().flushall();
+  });
+
+  it('registers an optional args string option capped at 500 characters', () => {
+    const json = tagCommand.data.toJSON();
+    const options = 'options' in json ? json.options : undefined;
+    const show = options?.find((option) => option.name === 'show');
+    const args =
+      show && 'options' in show ? show.options?.find((option) => option.name === 'args') : undefined;
+    expect(args).toMatchObject({
+      type: ApplicationCommandOptionType.String,
+      required: false,
+      max_length: 500,
+    });
+  });
+
+  it('passes the args option through to rendering', async () => {
+    const echoTag = { ...tagRow, name: 'echo', content: 'said {args}' };
+    const shown = buildShowContext({ userId: 'member-args', tag: echoTag, args: 'hello there' });
+    await tagCommand.execute(shown.c);
+
+    expect(shown.replies).toHaveLength(1);
+    expect(shown.replies[0]?.content).toBe('said hello there');
+    expect(shown.replies[0]?.ephemeral).toBe(false);
+    expect(shown.updates).toEqual([{ where: { id: 'tag1' }, data: { uses: { increment: 1 } } }]);
+  });
+
+  it('replies ephemerally when an {args}-only tag renders empty and does not increment uses', async () => {
+    const emptyTag = { ...tagRow, name: 'echo', content: '{args}', embed: null };
+    const shown = buildShowContext({ userId: 'member-empty-args', tag: emptyTag });
+    await tagCommand.execute(shown.c);
+
+    expect(shown.replies).toHaveLength(1);
+    expect(shown.replies[0]?.ephemeral).toBe(true);
+    expect(shown.replies[0]?.content).toBeUndefined();
+    expect(shown.replies[0]?.embeds?.[0]?.data.description).toContain(realT('tag.emptyRendered'));
+    expect(shown.updates).toHaveLength(0);
   });
 });
 

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { Guild, User } from 'discord.js';
 import {
   TAG_NAME_RE,
   isValidTagName,
@@ -7,6 +8,7 @@ import {
   parseStoredTagEmbed,
   renderTag,
   tagBodySchema,
+  tagTemplateVars,
   tagTriggerCooldownKey,
   tagTriggersCacheKey,
 } from '../tags';
@@ -20,6 +22,9 @@ const vars: TemplateVars = {
   memberCount: 42,
   mention: '<@123>',
 };
+
+const invoker = { id: '123', username: 'brandon', tag: 'brandon#0' } as User;
+const guild = { name: 'Pavisie HQ', memberCount: 42 } as Guild;
 
 describe('tag names', () => {
   it('accepts lowercase letters, digits, dashes and underscores up to 32 chars', () => {
@@ -137,6 +142,75 @@ describe('renderTag', () => {
     expect(parseStoredTagEmbed({ colorHex: '#ffffff' })).toBeUndefined();
     expect(parseStoredTagEmbed({ title: 5 })).toBeUndefined();
     expect(parseStoredTagEmbed({ title: 'ok' })).toEqual({ title: 'ok' });
+  });
+
+  it('substitutes {args} in plain text and embed title, description, and footer', () => {
+    const withArgs = tagTemplateVars(invoker, guild, 'from-show');
+    const rendered = renderTag(
+      {
+        content: 'plain {args}',
+        embed: {
+          title: 'Title {args}',
+          description: 'Desc {args}',
+          footer: 'Foot {args}',
+        },
+      },
+      withArgs,
+    );
+    expect(rendered.content).toBe('plain from-show');
+    expect(rendered.embeds).toHaveLength(1);
+    const json = rendered.embeds![0].toJSON();
+    expect(json.title).toBe('Title from-show');
+    expect(json.description).toBe('Desc from-show');
+    expect(json.footer?.text).toBe('Foot from-show');
+  });
+
+  it('renders omitted, null, or whitespace-only args as empty and never leaks {args}', () => {
+    for (const args of [undefined, null, '', '   ', '\t\n'] as const) {
+      const built = tagTemplateVars(invoker, guild, args);
+      expect(built.args).toBe('');
+      const rendered = renderTag({ content: 'hello {args}!', embed: null }, built);
+      expect(rendered.content).toBe('hello !');
+      expect(rendered.content).not.toContain('{args}');
+    }
+  });
+
+  it('does not set content when an {args}-only tag renders empty', () => {
+    const rendered = renderTag({ content: '{args}', embed: null }, tagTemplateVars(invoker, guild));
+    expect(rendered.content).toBeUndefined();
+    expect(rendered.embeds).toBeUndefined();
+  });
+
+  it('does not re-expand tokens that appear inside args', () => {
+    const built = tagTemplateVars(invoker, guild, '{mention} and {user}');
+    const rendered = renderTag({ content: 'got {args}', embed: null }, built, '123');
+    expect(rendered.content).toBe('got {mention} and {user}');
+    expect(rendered.content).not.toContain('<@123>');
+    expect(rendered.content).not.toContain('brandon');
+    expect(rendered.allowedMentions).toEqual({ parse: [] });
+  });
+
+  it('keeps allowedMentions.parse empty when args contain mention-like text', () => {
+    for (const payload of ['@everyone', '@here', '<@&999>', '<@456>']) {
+      const rendered = renderTag(
+        { content: 'ping {args}', embed: null },
+        tagTemplateVars(invoker, guild, payload),
+        '123',
+      );
+      expect(rendered.content).toBe(`ping ${payload}`);
+      expect(rendered.allowedMentions.parse).toEqual([]);
+      expect(rendered.allowedMentions.users).toBeUndefined();
+      expect(rendered.allowedMentions.roles).toBeUndefined();
+      expect(rendered.allowedMentions).toEqual({ parse: [] });
+    }
+  });
+});
+
+describe('tagTemplateVars', () => {
+  it('includes trimmed args and defaults missing args to an empty string', () => {
+    expect(tagTemplateVars(invoker, guild, '  extra  ').args).toBe('extra');
+    expect(tagTemplateVars(invoker, guild).args).toBe('');
+    expect(tagTemplateVars(invoker, guild, null).args).toBe('');
   });
 });
 
