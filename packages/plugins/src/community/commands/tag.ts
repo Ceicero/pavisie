@@ -71,6 +71,13 @@ const data = new SlashCommandBuilder()
       .addStringOption((opt) =>
         opt.setName('name').setDescription('Tag name').setRequired(true).setAutocomplete(true),
       )
+      .addStringOption((opt) =>
+        opt
+          .setName('args')
+          .setDescription('Optional text substituted for {args}')
+          .setRequired(false)
+          .setMaxLength(500),
+      )
       .addBooleanOption((opt) =>
         opt.setName('ephemeral').setDescription('Show it only to you').setRequired(false),
       ),
@@ -90,7 +97,9 @@ const data = new SlashCommandBuilder()
       .addStringOption((opt) =>
         opt
           .setName('content')
-          .setDescription('Plain-text content. Vars: {user} {user.tag} {server} {memberCount} {mention}')
+          .setDescription(
+            'Plain-text content. Vars: {user} {user.tag} {server} {memberCount} {mention} {args}',
+          )
           .setRequired(false)
           .setMaxLength(TAG_CONTENT_MAX),
       )
@@ -297,11 +306,16 @@ async function handleShow(c: CommandContext): Promise<void> {
     }
   }
   const ephemeral = c.interaction.options.getBoolean('ephemeral') ?? false;
+  const args = c.interaction.options.getString('args');
   const rendered = renderTag(
     tag,
-    tagTemplateVars(c.interaction.user as User, c.interaction.guild as Guild),
+    tagTemplateVars(c.interaction.user as User, c.interaction.guild as Guild, args),
     c.interaction.user.id,
   );
+  if (!rendered.content && (!rendered.embeds || rendered.embeds.length === 0)) {
+    await c.interaction.reply({ embeds: [errorEmbed(c.t('tag.emptyRendered'))], ephemeral: true });
+    return;
+  }
   try {
     await c.interaction.reply({ ...rendered, ephemeral });
   } catch (err) {

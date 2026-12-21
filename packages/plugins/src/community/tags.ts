@@ -1,6 +1,6 @@
 // Tag rendering (spec CG-02). Tags are plain text and/or a flat embed rendered with the welcome engine's fixed,
 // non-recursive `renderTemplate` variable set — `{user}`, `{user.tag}`, `{user.id}`, `{server}`,
-// `{memberCount}`, `{mention}` — and nothing else is ever evaluated. Pure trigger/name/schema logic lives in
+// `{memberCount}`, `{mention}`, `{args}` — and nothing else is ever evaluated. Pure trigger/name/schema logic lives in
 // `./tag-schemas.ts` (discord.js-free so the API can import it); this module adds the discord.js `EmbedBuilder`
 // side and is what the bot's command/event code uses.
 import { EmbedBuilder, type Guild, type MessageMentionOptions, type User } from 'discord.js';
@@ -22,8 +22,13 @@ export interface RenderedTag {
   allowedMentions: MessageMentionOptions;
 }
 
+/** Tag template variables, including optional `/tag show` `args` text. */
+export interface TagTemplateVars extends TemplateVars {
+  args: string;
+}
+
 /** Builds the fixed template variable set for a tag invoked by (or triggered by a message from) `user` in `guild`. */
-export function tagTemplateVars(user: User, guild: Guild): TemplateVars {
+export function tagTemplateVars(user: User, guild: Guild, args?: string | null): TagTemplateVars {
   return {
     user: user.username,
     'user.tag': user.tag,
@@ -31,6 +36,7 @@ export function tagTemplateVars(user: User, guild: Guild): TemplateVars {
     server: guild.name,
     memberCount: guild.memberCount,
     mention: `<@${user.id}>`,
+    args: args?.trim() ?? '',
   };
 }
 
@@ -48,7 +54,11 @@ export function parseStoredTagEmbed(raw: unknown): TagEmbedInput | undefined {
  * can ever produce is the invoker's own `{mention}` (explicitly whitelisted via `users: [invokerId]`); never
  * `@everyone`/`@here`/roles.
  */
-export function renderTag(tag: RenderableTag, vars: TemplateVars, invokerId?: string): RenderedTag {
+export function renderTag(
+  tag: RenderableTag,
+  vars: TemplateVars & { args?: string },
+  invokerId?: string,
+): RenderedTag {
   // Only plain-text content can ping; embed text is mention-stripped by `sanitizeEmbedText` below anyway.
   const usesMention = typeof tag.content === 'string' && tag.content.includes('{mention}');
   const allowedMentions: MessageMentionOptions =
@@ -57,7 +67,10 @@ export function renderTag(tag: RenderableTag, vars: TemplateVars, invokerId?: st
   const out: RenderedTag = { allowedMentions };
 
   if (typeof tag.content === 'string' && tag.content.trim().length > 0) {
-    out.content = truncate(renderTemplate(tag.content, vars), 2000);
+    const renderedContent = renderTemplate(tag.content, vars);
+    if (renderedContent.trim().length > 0) {
+      out.content = truncate(renderedContent, 2000);
+    }
   }
 
   const embedPayload = parseStoredTagEmbed(tag.embed);
