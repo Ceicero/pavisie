@@ -37,6 +37,22 @@ import { DataTable, type DataTableColumn } from '../data-table';
 import { MultiChannelPicker } from '../engagement/multi-channel-picker';
 import { TagCooldownCard } from './tag-cooldown-card';
 
+/**
+ * Help text of the tag create/edit dialog description, as plain text. `{args}` is filled from the optional
+ * `args` option of `/tag show` and is blank when a tag is posted by an auto-responder.
+ */
+export const TAG_VARIABLES_HELP =
+  'Members post a tag with /tag show <name>. Content supports {user}, {user.tag}, {user.id}, {server}, ' +
+  '{memberCount}, {mention} and {args} — nothing else is ever evaluated, and tags never ping @everyone or ' +
+  'roles. {args} comes from /tag show and is blank on auto-responders.';
+
+/** Splits help text so command names and `{variable}` tokens render as `<code>`, matching the previous markup. */
+function renderTagVariablesHelp(text: string) {
+  return text
+    .split(/(\/tag show <name>|\/tag show|\{[A-Za-z.]+\})/g)
+    .map((part, i) => (i % 2 === 1 ? <code key={i}>{part}</code> : part));
+}
+
 const TRIGGER_MODE_LABEL: Record<TagTriggerModeDto, string> = {
   NONE: 'Off',
   EXACT: 'Exact — whole message equals the phrase',
@@ -173,12 +189,7 @@ function TagFormDialog({ guildId, open, onOpenChange, tag }: TagFormDialogProps)
       <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{isEdit ? `Edit tag: ${tag?.name}` : 'New tag'}</DialogTitle>
-          <DialogDescription>
-            Members post a tag with <code>/tag show &lt;name&gt;</code>. Content supports{' '}
-            <code>{'{user}'}</code>, <code>{'{user.tag}'}</code>, <code>{'{user.id}'}</code>,{' '}
-            <code>{'{server}'}</code>, <code>{'{memberCount}'}</code> and <code>{'{mention}'}</code> — nothing
-            else is ever evaluated, and tags never ping @everyone or roles.
-          </DialogDescription>
+          <DialogDescription>{renderTagVariablesHelp(TAG_VARIABLES_HELP)}</DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4">
