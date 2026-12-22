@@ -1,4 +1,4 @@
-import type { Guild } from 'discord.js';
+import { ChannelType, type Guild } from 'discord.js';
 import { describe, expect, it } from 'vitest';
 import type { CommandContext, ComponentContext } from '../../sdk';
 import { createTestContext } from '../../sdk/testing';
@@ -7,6 +7,7 @@ import { command as welcomeCommand } from '../commands/welcome';
 import { buildSectionExecute } from '../commands/welcome-goodbye-shared';
 import { welcomeEmbedModalHandler } from '../components/embed-modal';
 import { formatEmbedColorHex, normalizeEmbedColor, normalizeStoredEmbed } from '../engine';
+import { memberLeaveHandler } from '../events/member-leave';
 import { configSchema, type RolesConfig, type WelcomeGoodbyeConfig } from '../manifest';
 import { deliverWelcomeGoodbye, renderWelcomeGoodbye } from '../service';
 
@@ -506,6 +507,101 @@ describe('welcome dmMessage', () => {
 
     expect(saved?.goodbye).toMatchObject({ message: 'Bye {user}', dmMessage: null });
     expect(saved?.goodbye?.dmMessage).not.toBe('should not save');
+  });
+});
+
+describe('goodbye dmMessage config guard', () => {
+  it('rejects a non-null string on goodbye.dmMessage', () => {
+    expect(configSchema.safeParse({ goodbye: { dmMessage: 'bye' } }).success).toBe(false);
+  });
+
+  it('parses null or omitted goodbye.dmMessage to null', () => {
+    expect(configSchema.parse({ goodbye: { dmMessage: null } }).goodbye.dmMessage).toBeNull();
+    expect(configSchema.parse({}).goodbye.dmMessage).toBeNull();
+  });
+
+  it('still accepts a welcome.dmMessage string', () => {
+    expect(configSchema.parse({ welcome: { dmMessage: 'hi' } }).welcome.dmMessage).toBe('hi');
+  });
+});
+
+async function runMemberLeave(goodbye: Record<string, unknown>) {
+  const channelSends: unknown[] = [];
+  const dmSends: unknown[] = [];
+  const channel = {
+    id: 'c1',
+    type: ChannelType.GuildText,
+    isTextBased: () => true,
+    permissionsFor: () => ({ has: () => true }),
+    send: (payload: unknown) => {
+      channelSends.push(payload);
+      return Promise.resolve();
+    },
+  };
+  const user = {
+    tag: 'alex',
+    username: 'alex',
+    send: (payload: unknown) => {
+      dmSends.push(payload);
+      return Promise.resolve();
+    },
+  };
+  const guild = {
+    id: 'g1',
+    name: 'Pavisie',
+    memberCount: 42,
+    members: { me: { id: 'bot-1' } },
+    channels: {
+      fetch: async (id: string) => (id === 'c1' ? channel : null),
+    },
+  };
+  const member = {
+    id: 'u1',
+    guild,
+    user,
+    partial: true,
+  };
+  const base = configSchema.parse({});
+  const { ctx } = createTestContext({
+    config: {
+      ...base,
+      goodbye: {
+        ...base.goodbye,
+        ...goodbye,
+      },
+    },
+  });
+  await memberLeaveHandler.handler(ctx, member as never);
+  return { channelSends, dmSends };
+}
+
+describe('memberLeaveHandler goodbye dmMessage', () => {
+  it('ignores a forced goodbye.dmMessage and DMs the channel payload when one is set', async () => {
+    const { channelSends, dmSends } = await runMemberLeave({
+      enabled: true,
+      channelId: 'c1',
+      message: 'Bye {user}',
+      dm: true,
+      dmMessage: 'custom bye',
+    });
+
+    expect(channelSends).toEqual([{ content: 'Bye alex', embeds: [] }]);
+    expect(dmSends).toEqual(channelSends);
+    expect(dmSends).not.toEqual([{ content: 'custom bye' }]);
+  });
+
+  it('skips the goodbye DM when a forced dmMessage is set and there is no channel payload', async () => {
+    const { channelSends, dmSends } = await runMemberLeave({
+      enabled: true,
+      channelId: null,
+      message: null,
+      embed: null,
+      dm: true,
+      dmMessage: 'custom bye',
+    });
+
+    expect(channelSends).toEqual([]);
+    expect(dmSends).toEqual([]);
   });
 });
 

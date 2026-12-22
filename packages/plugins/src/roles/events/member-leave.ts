@@ -23,7 +23,8 @@ export const memberLeaveHandler: PluginEventHandler<'guildMemberRemove'> = {
           id: member.id,
           user: { tag: member.user?.tag, username: member.user?.username ?? 'Unknown' },
         },
-        section: config.goodbye,
+        // Goodbye has no custom DM body. Null it even if a raw config row still carries a string.
+        section: { ...config.goodbye, dmMessage: null },
         // Goodbye DMs routinely fail (the member just left and may have DMs closed) — `safeDm` inside
         // `deliverWelcomeGoodbye` already swallows that; `fetchUser` just needs to hand back something with `.send`.
         fetchUser: member.user ? async () => member.user : undefined,
