@@ -17,6 +17,9 @@ const welcomeGoodbyeSchema = z.object({
   dmMessage: z.string().max(2000).nullable().default(null),
 });
 
+/** Goodbye has no custom DM body: a leaving member should only get the channel payload, if anything. */
+const goodbyeSchema = welcomeGoodbyeSchema.extend({ dmMessage: z.null().default(null) });
+
 const onboardingStepSchema = z.object({
   id: z.string().min(1).max(64),
   label: z.string().min(1).max(200),
@@ -61,7 +64,7 @@ export const configSchema = z.object({
   /** When false (default), role panels / groups refuse to attach a role that grants an elevated permission. */
   allowElevatedRoles: z.boolean().default(false),
   welcome: welcomeGoodbyeSchema.prefault({}),
-  goodbye: welcomeGoodbyeSchema.prefault({}),
+  goodbye: goodbyeSchema.prefault({}),
   rulesText: z.string().max(4000).nullable().default(null),
   rulesRoleId: z.string().nullable().default(null),
   steps: z.array(onboardingStepSchema).max(20).default([]),
@@ -70,8 +73,15 @@ export const configSchema = z.object({
   autoRoles: autoRolesSchema.prefault({}),
 });
 
-export type RolesConfig = z.infer<typeof configSchema>;
 export type WelcomeGoodbyeConfig = z.infer<typeof welcomeGoodbyeSchema>;
+/**
+ * Runtime `goodbyeSchema` only accepts `dmMessage: null`. The exported config type keeps
+ * `WelcomeGoodbyeConfig` so existing goodbye writers that still type `dmMessage` as `string | null`
+ * remain assignable; `configSchema` is what rejects a non-null goodbye DM body.
+ */
+export type RolesConfig = Omit<z.infer<typeof configSchema>, 'goodbye'> & {
+  goodbye: WelcomeGoodbyeConfig;
+};
 export type OnboardingStepConfig = z.infer<typeof onboardingStepSchema>;
 export type VerificationConfig = z.infer<typeof verificationSchema>;
 export type RolePersistenceConfig = z.infer<typeof rolePersistenceSchema>;
