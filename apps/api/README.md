@@ -72,14 +72,6 @@ From the repo root, `pnpm docs:openapi` runs the export, formats the file with P
 
 ## Known gaps / not built here
 
-- `docs/ADDENDUM-2026-08-16.md` §18 (`routes/donations.ts`, Stripe donation checkout) and §19's API section
-  (`routes/enforcer.ts`) are **not** implemented — the `Donation` and `Enforcer*` Prisma models referenced by
-  that addendum don't exist yet in `packages/database/prisma/schema.prisma`, and this task's route list
-  (ARCHITECTURE.md §10 as assigned) doesn't include them. Flagged for whoever picks up that addendum.
-- The `ai` plugin's `configSchema` is still a `z.object({}).passthrough()` stub (see
-  `packages/plugins/src/ai/manifest.ts`); `routes/ai.ts` stores `provider`/`apiKeyEnc` as passthrough fields
-  today and will keep working once the real schema lands, but the dashboard-facing shape of "settings" may
-  need a follow-up pass then.
 - `routes/logging.ts`'s log search filters on `payload->>'title'`/`payload->>'description'` via `$queryRaw`
   (parameterized, never string-concatenated) — this is exactly what ARCHITECTURE.md §10 specifies, but it
   does mean log search only matches those two payload fields, not arbitrary payload content.

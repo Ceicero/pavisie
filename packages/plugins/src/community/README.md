@@ -30,6 +30,7 @@ default.
 | `/tag edit <name>`                                                           | Edit a tag's content / embed title / embed description in a modal                                          | Moderator+                                |
 | `/tag delete <name>`                                                         | Delete a tag (confirmation prompt)                                                                         | Moderator+                                |
 | `/tag trigger <name> <mode> [phrase] [channel]`                              | Set/clear a keyword auto-responder (exact / contains / starts_with)                                        | Admin                                     |
+| `/tag cooldown <seconds>`                                                    | Set the auto-responder cooldown (`tags.triggerCooldownSeconds`, 1-3600)                                    | Admin                                     |
 | `/tag info <name>`                                                           | Uses, trigger, channels, created/updated by                                                                | Helper+                                   |
 | `/sticky set [channel] [content] [cooldown]`                                 | Keep a staff message at the bottom of a channel (no `content` → editor modal with embed title/description) | Moderator+                                |
 | `/sticky remove [channel]`                                                   | Remove a channel's sticky (deletes the record and the bot's last post)                                     | Moderator+                                |
@@ -257,7 +258,7 @@ or permission) — does not fail the removal.
 
 `/dashboard/[guildId]/community` — Overview, Suggestions (status workflow), Giveaways, Polls (results bars),
 Announcements, Events (RSVP counts), Tags (create/edit/delete tags, embed fields, staff-only, auto-responder
-trigger + channels), Channels (sticky messages: channel, preview, cooldown, last re-post, Remove; auto-publish
+trigger + channels, auto-responder cooldown), Channels (sticky messages: channel, preview, cooldown, last re-post, Remove; auto-publish
 channel list + "published today"; auto-thread rules with an inline editor; server-stats counters: attach, edit,
 remove and refresh interval — new counters are created with `/statschannel create`), and Birthdays (settings,
 count, next 10 upcoming by user id, admin removal) tabs. The API exposes only a birthday summary
