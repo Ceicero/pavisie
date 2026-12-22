@@ -371,6 +371,50 @@ describe('moderation appeals', () => {
     await app.close();
   });
 
+  // The bot's `appeal-sync` job finds dashboard decisions purely from these columns, so the route must write
+  // them and must not pre-set `effectsAppliedAt` (that would mean "effects already applied" and skip the DM etc.).
+  it.each([
+    { accept: true, status: 'ACCEPTED', note: 'Fair point.' },
+    { accept: false, status: 'DENIED', note: 'Ban stands.' },
+  ])('POST decide ($status) writes the fields appeal-sync relies on', async ({ accept, status, note }) => {
+    const { app, mutHeaders, store } = await authedContext();
+    const appealId = randomUUID();
+    store.appeals.set(appealId, {
+      id: appealId,
+      guildId: GUILD_ID,
+      caseId: null,
+      userId: '333333333333333333',
+      content: 'Please reconsider.',
+      status: 'PENDING',
+      reviewedBy: null,
+      reviewedAt: null,
+      decisionNote: null,
+      createdAt: new Date(),
+      effectsAppliedAt: null,
+    } as FakeAppeal);
+
+    const before = Date.now();
+    const res = await app.inject({
+      method: 'POST',
+      url: `/guilds/${GUILD_ID}/moderation/appeals/${appealId}/decide`,
+      headers: mutHeaders,
+      payload: { accept, decisionNote: note },
+    });
+    const after = Date.now();
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toMatchObject({ id: appealId, status, reviewedBy: USER_ID, decisionNote: note });
+
+    const stored = store.appeals.get(appealId)! as FakeAppeal & { effectsAppliedAt?: Date | null };
+    expect(stored.status).toBe(status);
+    expect(stored.reviewedBy).toBe(USER_ID);
+    expect(stored.reviewedAt).toBeInstanceOf(Date);
+    expect(stored.reviewedAt!.getTime()).toBeGreaterThanOrEqual(before);
+    expect(stored.reviewedAt!.getTime()).toBeLessThanOrEqual(after);
+    expect(stored.decisionNote).toBe(note);
+    expect(stored).toHaveProperty('effectsAppliedAt', null);
+    await app.close();
+  });
+
   it('only one of two concurrent decisions wins', async () => {
     const { app, mutHeaders, store } = await authedContext();
     const appealId = randomUUID();
