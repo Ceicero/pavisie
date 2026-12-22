@@ -6,7 +6,7 @@ import type { CommandContext, ComponentContext, PluginContext } from '../../sdk'
 import { createTestContext } from '../../sdk/testing';
 import { command as modCommand } from '../commands/mod';
 import { appealComponents } from '../components/appeal';
-import { ModerationServiceImpl } from '../service';
+import { ModerationServiceImpl, UNBAN_RECORD_PENDING } from '../service';
 import { GUILD_ID, createCasePrisma } from './fakes';
 
 const MODERATOR_ID = '555555555555555555';
@@ -215,6 +215,34 @@ describe('appeal-unban button acknowledgement', () => {
     expect(world.events.indexOf('deferUpdate')).toBeLessThan(world.events.indexOf('bans.remove'));
     expect(updates).toHaveLength(0);
     expect(interaction.update).not.toHaveBeenCalled();
+    expect(edits).toHaveLength(1);
+    expect(edits[0]?.components).toEqual([]);
+    expect(edits[0]?.content).toContain('Unbanned by');
+  });
+
+  it('still removes the button when the ban was lifted but its case could not be saved yet', async () => {
+    const world = buildWorld();
+    const { interaction, edits } = fakeAppealButton(world.events);
+    const prisma = world.ctx.prisma as unknown as Record<string, unknown>;
+    prisma.moderationAppeal = {
+      findUnique: async () => ({ id: 'appeal-1', guildId: GUILD_ID, userId: TARGET_ID }),
+    };
+    prisma.$transaction = async () => {
+      throw new Error('database unavailable');
+    };
+    const c = {
+      interaction,
+      ctx: world.ctx,
+      guildId: GUILD_ID,
+      staffLevel: 'moderator',
+      t: (key: string) => key,
+      args: ['appeal-1'],
+    };
+
+    await expect(appealUnbanHandler.handler(c as never)).rejects.toMatchObject({
+      code: UNBAN_RECORD_PENDING,
+    });
+
     expect(edits).toHaveLength(1);
     expect(edits[0]?.components).toEqual([]);
     expect(edits[0]?.content).toContain('Unbanned by');

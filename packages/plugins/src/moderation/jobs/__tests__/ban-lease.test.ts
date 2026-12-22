@@ -624,6 +624,25 @@ describe('ban lease — fail-open acquire and re-apply checks', () => {
     expect(world.banned.has(TARGET_ID)).toBe(true);
   });
 
+  it('still re-applies when a moderator unban from before this ban is only recorded now', async () => {
+    const world: World = buildWorld({
+      onCreate: async (callIndex) => {
+        if (callIndex !== 0) return;
+        await lapseOnFirstCreate(world, callIndex);
+        world.banned.delete(TARGET_ID);
+        addCase(world, 'UNBAN', 'SYSTEM', 8);
+        // The `record-unban` job writes an earlier unban's case during the lapse.
+        addCase(world, 'UNBAN', 'BOT', 9);
+        world.cases.at(-1)!.metadata = { recordedLate: true };
+      },
+    });
+
+    await world.permanentBan();
+
+    expect(world.createCalls).toHaveLength(2);
+    expect(world.banned.has(TARGET_ID)).toBe(true);
+  });
+
   it('re-applies and logs a warning when the ban lookup fails for a reason other than "not banned"', async () => {
     const world: World = buildWorld({
       fetchErrorCode: 50013,

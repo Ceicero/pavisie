@@ -1,6 +1,6 @@
 import { AppError } from '@pavisie/core';
 import type { PluginContext } from '../../sdk';
-import type { ModerationServiceImpl } from '../service';
+import { UNBAN_RECORD_PENDING, type ModerationServiceImpl } from '../service';
 import { discordCode } from './enforcer-mute';
 
 const UNKNOWN_BAN = 10026;
@@ -24,7 +24,8 @@ export type LiftTempBanResult = 'lifted' | 'superseded' | 'already-lifted';
  *
  * - `superseded`: a newer active BAN case outlives this one, so the Discord ban is left in place. The caller marks
  *   only this case expired.
- * - `already-lifted`: Discord reports Unknown Ban (a moderator removed it by hand). The caller marks this case expired.
+ * - `already-lifted`: the ban is gone and only this case is left to close, which the caller does. Either Discord reports
+ *   Unknown Ban (a moderator removed it by hand), or this run lifted it and the `record-unban` job will write the case.
  * - `lifted`: the ban was removed; `unban()` has already marked the BAN cases expired.
  *
  * Runs under the member's ban lease (`service.withBanLease`) and re-confirms it right before `unban()`. Any other
@@ -88,6 +89,7 @@ export async function liftTempBan(
       return 'lifted' as const;
     } catch (err) {
       if (discordCode(err) === UNKNOWN_BAN) return 'already-lifted' as const;
+      if (err instanceof AppError && err.code === UNBAN_RECORD_PENDING) return 'already-lifted' as const;
       throw err;
     }
   });

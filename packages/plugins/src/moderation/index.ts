@@ -8,6 +8,7 @@ import { confirmationComponents } from './components/confirmations';
 import { appealComponents } from './components/appeal';
 import { warnModalComponent } from './components/warn-modal';
 import { expireJob } from './jobs/expire';
+import { recordUnbanJob } from './jobs/record-unban';
 import { sweepJob } from './jobs/sweep';
 import { appealSyncJob } from './jobs/appeal-sync';
 import { ModerationServiceImpl } from './service';
@@ -19,7 +20,7 @@ export const plugin = definePlugin({
   manifest,
   commands: [modCommand, appealCommand, warnUserContextCommand, viewCasesContextCommand],
   components: [...confirmationComponents, ...appealComponents, warnModalComponent],
-  jobs: [expireJob, sweepJob, appealSyncJob],
+  jobs: [expireJob, sweepJob, appealSyncJob, recordUnbanJob],
   async onLoad(ctx) {
     ctx.services.register('moderation', new ModerationServiceImpl(ctx));
   },

@@ -418,7 +418,10 @@ describe('audit trail: one audit row per moderation action', () => {
   it.each(ACTIONS)('$name leaves no case behind when its audit row cannot be written', async (action) => {
     const h = harness({ fail: ['audit.write'] });
 
-    await expect(action.run(h.service)).rejects.toThrow('audit insert failed');
+    // An unban queues its record for later and says so; every other action surfaces the write error.
+    await expect(action.run(h.service)).rejects.toThrow(
+      action.name === 'unban' ? /was unbanned, but the case could not be saved yet/ : 'audit insert failed',
+    );
 
     // Same transaction: the case is rolled back with the audit row, never left without one.
     expect(h.db.cases).toHaveLength(0);
