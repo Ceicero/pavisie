@@ -119,11 +119,26 @@ export async function collectGuildExport(
   }) as Record<string, unknown>;
 }
 
+/**
+ * Marks the request RUNNING and returns `true`, or returns `false` when it is already FAILED and must not be run.
+ *
+ * The API marks a request FAILED, and tells the admin so, when queueing its job errors or times out — but that job
+ * can still arrive later. The status check and the write are one statement, so either the API's FAILED or this
+ * claim wins, never both. A request row that no longer exists is still run: a delete job that stalls after its
+ * cascade removed the row has to be able to finish. A failed claim throws, so nothing runs on an unknown status.
+ */
+async function claimDataRequest(prisma: PrismaClient, requestId: string): Promise<boolean> {
+  const claimed = await prisma.dataRequest.updateMany({
+    where: { id: requestId, status: { not: 'FAILED' } },
+    data: { status: 'RUNNING' },
+  });
+  if (claimed.count > 0) return true;
+  return (await prisma.dataRequest.findUnique({ where: { id: requestId } })) === null;
+}
+
 export async function processExport(prisma: PrismaClient, job: Job<DataRequestJobData>): Promise<void> {
   const { requestId, guildId } = job.data;
-  await prisma.dataRequest
-    .update({ where: { id: requestId }, data: { status: 'RUNNING' } })
-    .catch(() => undefined);
+  if (!(await claimDataRequest(prisma, requestId))) return;
 
   const data = await collectGuildExport(prisma, guildId);
   const content = JSON.stringify(data, null, 2);
@@ -164,9 +179,10 @@ export async function processDelete(
     return;
   }
 
-  await prisma.dataRequest
-    .update({ where: { id: requestId }, data: { status: 'RUNNING' } })
-    .catch(() => undefined);
+  if (!(await claimDataRequest(prisma, requestId))) {
+    deps.logger.warn({ requestId, guildId }, 'data-requests: skipped a delete already marked as failed');
+    return;
+  }
 
   // Deletes every row across every guild-scoped table via `onDelete: Cascade` — including, notably, this very
   // `DataRequest` row. That's intentional: "delete everything" means everything, including the request log

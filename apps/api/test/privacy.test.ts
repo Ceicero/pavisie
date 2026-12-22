@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { buildTestApp, loginAs, seedUserGuilds } from './helpers/build-test-app';
 
 const GUILD_ID = '555555555555555555';
@@ -119,6 +119,7 @@ describe('POST /guilds/:guildId/data/{export,delete}', () => {
     options: {
       auditFails?: boolean;
       queueFails?: boolean;
+      queueHangs?: boolean;
       markFailedFails?: boolean;
       claimedByWorker?: boolean;
     } = {},
@@ -160,6 +161,7 @@ describe('POST /guilds/:guildId/data/{export,delete}', () => {
       add: async (name, data) => {
         timeline.push(`queue:${name}`);
         if (options.claimedByWorker) row!.status = 'RUNNING';
+        if (options.queueHangs) return new Promise(() => {});
         if (options.queueFails) throw new Error('redis down');
         return fake.add(name, data);
       },
@@ -228,28 +230,51 @@ describe('POST /guilds/:guildId/data/{export,delete}', () => {
 
       expect(res.statusCode).toBe(503);
       expect(res.body).toContain('data_request_not_queued');
+      expect(res.body).toContain('could not be queued right now');
       expect(res.body).not.toContain('redis down');
       expect(currentRow()).toMatchObject({ status: 'FAILED', error: 'The request could not be queued.' });
       await app.close();
     });
   });
 
-  it('leaves the status alone when a worker already picked up a job whose add reported an error', async () => {
+  it('accepts the request when a worker already started a job whose add reported an error', async () => {
     const { app, post, currentRow } = await setUpRequests({ queueFails: true, claimedByWorker: true });
 
     const res = await post('export');
 
-    expect(res.statusCode).toBe(503);
+    expect(res.statusCode).toBe(202);
     expect(currentRow()).toMatchObject({ status: 'RUNNING' });
     await app.close();
   });
 
-  it('still answers 503 when marking the request failed also fails', async () => {
+  it('gives up on an add that never settles, as during a Redis outage', async () => {
+    const { app, post, currentRow, timeline } = await setUpRequests({ queueHangs: true });
+    // Fire only the route's own 5s timer early; every other timer keeps its real delay.
+    const realSetTimeout = globalThis.setTimeout;
+    const spy = vi
+      .spyOn(globalThis, 'setTimeout')
+      .mockImplementation(((fn: () => void, ms?: number, ...rest: unknown[]) =>
+        realSetTimeout(fn, ms === 5000 ? 5 : ms, ...(rest as []))) as typeof setTimeout);
+
+    try {
+      const res = await post('delete');
+
+      expect(timeline).toEqual(['request', 'audit', 'queue:delete']);
+      expect(res.statusCode).toBe(503);
+      expect(currentRow()).toMatchObject({ status: 'FAILED' });
+    } finally {
+      spy.mockRestore();
+    }
+    await app.close();
+  });
+
+  it('answers a generic 500 when marking the request failed also fails, since the outcome is unknown', async () => {
     const { app, post } = await setUpRequests({ queueFails: true, markFailedFails: true });
 
     const res = await post('delete');
 
-    expect(res.statusCode).toBe(503);
+    expect(res.statusCode).toBe(500);
+    expect(res.body).not.toContain('data_request_not_queued');
     await app.close();
   });
 

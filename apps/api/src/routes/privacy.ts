@@ -31,12 +31,32 @@ const retentionPatchSchema = z.object({
 
 const deleteBodySchema = z.object({ confirm: z.string().min(1) });
 
+const QUEUE_ADD_TIMEOUT_MS = 5000;
+
+/** Rejects if `add` hasn't settled in time: the shared Redis client retries forever, so an outage never rejects by itself. */
+async function addWithTimeout(add: Promise<unknown>): Promise<void> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () => reject(new Error('Timed out adding the job to the queue.')),
+      QUEUE_ADD_TIMEOUT_MS,
+    );
+  });
+  try {
+    await Promise.race([add, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /**
  * Records a data request together with its audit row, then queues the job that carries it out.
  *
  * The job is added only after the transaction commits: a deletion must never run without its request having been
- * recorded, and the worker must be able to find the row it is given. If queueing fails, nothing will ever pick the
- * request up, so it is marked FAILED instead of being left PENDING (which the dashboard would poll forever).
+ * recorded, and the worker must be able to find the row it is given. If the add is rejected or times out, the
+ * request is marked FAILED, and the worker refuses FAILED requests (`claimDataRequest` in
+ * `apps/bot/src/host/data-requests.ts`), so a late add can't carry out a request the admin was told had failed.
+ * Not covered: the API process dying between the commit and the add leaves the request PENDING.
  */
 async function submitDataRequest(
   app: ZodFastifyInstance,
@@ -59,27 +79,22 @@ async function submitDataRequest(
   });
 
   try {
-    await app.queues
-      .dataRequests()
-      .add(type === 'EXPORT' ? 'export' : 'delete', { requestId: row.id, guildId, requestedBy });
+    await addWithTimeout(
+      app.queues
+        .dataRequests()
+        .add(type === 'EXPORT' ? 'export' : 'delete', { requestId: row.id, guildId, requestedBy }),
+    );
   } catch (err) {
     app.log.error({ err, guildId, requestId: row.id, type }, 'privacy: failed to queue a data request');
-    // Conditional on PENDING: an add that errored may still have reached Redis, and a worker that already
-    // started the job owns the status from then on.
-    await app.prisma.dataRequest
-      .updateMany({
-        where: { id: row.id, guildId, status: 'PENDING' },
-        data: { status: 'FAILED', error: 'The request could not be queued.' },
-      })
-      .catch((updateErr: unknown) => {
-        app.log.error(
-          { err: updateErr, guildId, requestId: row.id },
-          'privacy: failed to mark an unqueued data request as failed',
-        );
-      });
+    const failed = await app.prisma.dataRequest.updateMany({
+      where: { id: row.id, guildId, status: 'PENDING' },
+      data: { status: 'FAILED', error: 'The request could not be queued.' },
+    });
+    // No longer PENDING: the job did reach Redis and a worker has already started it, so the request was accepted.
+    if (failed.count === 0) return row;
     throw new AppError(
       'data_request_not_queued',
-      'Your request could not be queued right now. Check the request list, then try again.',
+      'Your request could not be queued right now. Please try again in a few minutes.',
       { status: 503, expose: true },
     );
   }

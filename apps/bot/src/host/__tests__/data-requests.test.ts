@@ -55,7 +55,7 @@ function fakePrismaForExport(overrides: Record<string, unknown> = {}): PrismaCli
     birthday: empty,
     gameAccountLink: empty,
     gameStatSnapshot: empty,
-    dataRequest: { update: vi.fn(async () => ({})) },
+    dataRequest: { update: vi.fn(async () => ({})), updateMany: vi.fn(async () => ({ count: 1 })) },
     dataExportBlob: { upsert: vi.fn(async () => ({})) },
     ...overrides,
   } as unknown as PrismaClient;
@@ -112,7 +112,13 @@ describe('processExport', () => {
     const updateCalls: unknown[] = [];
     const upsertCalls: unknown[] = [];
     const prisma = fakePrismaForExport({
-      dataRequest: { update: vi.fn(async (args: unknown) => updateCalls.push(args)) },
+      dataRequest: {
+        update: vi.fn(async (args: unknown) => updateCalls.push(args)),
+        updateMany: vi.fn(async (args: unknown) => {
+          updateCalls.push(args);
+          return { count: 1 };
+        }),
+      },
       dataExportBlob: { upsert: vi.fn(async (args: unknown) => upsertCalls.push(args)) },
     });
 
@@ -125,10 +131,29 @@ describe('processExport', () => {
     expect(finalUpdate.data.resultUrl).toContain('req-1');
     expect(finalUpdate.data.completedAt).toBeInstanceOf(Date);
   });
+
+  it('does not export for a request the API already marked FAILED', async () => {
+    const upsert = vi.fn(async () => ({}));
+    const update = vi.fn(async () => ({}));
+    const prisma = fakePrismaForExport({
+      dataRequest: {
+        update,
+        updateMany: vi.fn(async () => ({ count: 0 })),
+        findUnique: vi.fn(async () => ({ id: 'req-1', status: 'FAILED' })),
+      },
+      dataExportBlob: { upsert },
+    });
+
+    await processExport(prisma, fakeJob({ requestId: 'req-1', guildId: 'g1', requestedBy: 'user-1' }));
+
+    expect(upsert).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+  });
 });
 
 describe('processDelete', () => {
-  function harness() {
+  /** `requestStatus` is the stored request's status; `null` means the row no longer exists. */
+  function harness(requestStatus: string | null = 'PENDING') {
     const before = { id: 'g1', name: 'Test Guild', iconHash: null, ownerId: 'owner-1', memberCount: 5 };
     const guildDeleteCalls: unknown[] = [];
     const dataRequestCreateCalls: unknown[] = [];
@@ -145,6 +170,11 @@ describe('processDelete', () => {
       dataRetentionPolicy: { upsert: vi.fn(async () => ({})) },
       dataRequest: {
         update: vi.fn(async (args: unknown) => updateCalls.push(args)),
+        updateMany: vi.fn(async (args: { where: { status: { not: string } } }) => {
+          updateCalls.push(args);
+          return { count: requestStatus !== null && requestStatus !== args.where.status.not ? 1 : 0 };
+        }),
+        findUnique: vi.fn(async () => (requestStatus ? { id: 'req-1', status: requestStatus } : null)),
         create: vi.fn(async (args: unknown) => {
           dataRequestCreateCalls.push(args);
           return { id: 'req-2' };
@@ -176,6 +206,44 @@ describe('processDelete', () => {
       status: 'DONE',
       requestedBy: 'user-1',
     });
+  });
+
+  function depsFor(prisma: PrismaClient): DataRequestsWorkerDeps {
+    return {
+      prisma,
+      client: { guilds: { fetch: vi.fn(async () => ({ id: 'g1' })) } } as any,
+      connection: {} as any,
+      logger: { error: vi.fn(), warn: vi.fn() } as any,
+    };
+  }
+  const deleteJob = () => fakeJob({ requestId: 'req-1', guildId: 'g1', requestedBy: 'user-1' });
+
+  it('deletes nothing when the API already told the admin the request failed', async () => {
+    const { prisma, guildDeleteCalls, dataRequestCreateCalls } = harness('FAILED');
+
+    await processDelete(depsFor(prisma), deleteJob());
+
+    expect(guildDeleteCalls).toHaveLength(0);
+    expect(dataRequestCreateCalls).toHaveLength(0);
+  });
+
+  it('still finishes a re-run whose request row the cascade already removed', async () => {
+    const { prisma, dataRequestCreateCalls } = harness(null);
+
+    await processDelete(depsFor(prisma), deleteJob());
+
+    expect(dataRequestCreateCalls).toHaveLength(1);
+  });
+
+  it('deletes nothing when the request status cannot be read', async () => {
+    const { prisma, guildDeleteCalls } = harness();
+    (prisma.dataRequest.updateMany as any) = vi.fn(async () => {
+      throw new Error('database down');
+    });
+
+    await expect(processDelete(depsFor(prisma), deleteJob())).rejects.toThrow('database down');
+
+    expect(guildDeleteCalls).toHaveLength(0);
   });
 
   it('marks the request FAILED (does not delete) when the guild is already gone', async () => {
