@@ -361,6 +361,9 @@ describe('PUT /guilds/:guildId/privacy/retention', () => {
     });
     expect(data.before).toMatchObject({ logEventDays: 90 });
     expect(data.after).toMatchObject({ logEventDays: 30, updatedBy: USER_ID });
+    // The update and its audit row share a transaction, so a failed audit write rolls the policy change back.
+    const update = prismaCalls.find((c) => c.model === 'dataRetentionPolicy' && c.method === 'update');
+    expect([update?.inTransaction, audit!.inTransaction]).toEqual([true, true]);
     await app.close();
   });
 
