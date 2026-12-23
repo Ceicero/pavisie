@@ -42,7 +42,8 @@ export function DataTable<T>({
   emptyDescription,
   onRowClick,
 }: DataTableProps<T>) {
-  if (error) return <ErrorState error={error} onRetry={onRetry} />;
+  // A failed background refetch keeps cached rows; show the error only when there are no rows (undefined or []).
+  if (error && (!rows || rows.length === 0)) return <ErrorState error={error} onRetry={onRetry} />;
 
   if (loading && !rows) {
     return (
