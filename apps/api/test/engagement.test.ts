@@ -725,6 +725,54 @@ describe('engagement xp-adjust reward reconcile', () => {
   });
 });
 
+describe('engagement: a stalled Redis fails the write instead of hanging it', () => {
+  const guildId = '202612230000000401';
+  const actorId = '202612230000000402';
+  const TARGET = '202612230000000403';
+
+  it.each([
+    { path: '/xp-adjust', payload: { userId: TARGET, mode: 'give', amount: 100 }, write: 'upsert' },
+    { path: '/reset', payload: { userId: TARGET }, write: 'deleteMany' },
+  ])('$path', async ({ path, payload, write }) => {
+    const { app, redis, prismaCalls } = await buildTestApp({
+      guild: { findUnique: async () => ({ id: guildId, botPresent: true }) },
+    });
+    const { cookieHeader, session } = await loginAs(app, redis, { userId: actorId });
+    await seedUserGuilds(redis, actorId, [{ id: guildId, owner: true, permissions: '8' }]);
+    let stalled = () => {};
+    const reachedRedis = new Promise<void>((resolve) => (stalled = resolve));
+    const rpush = vi.spyOn(redis, 'rpush').mockImplementation(() => {
+      stalled();
+      return new Promise<number>(() => {});
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+
+    try {
+      const pending = app
+        .inject({
+          method: 'POST',
+          url: `/guilds/${guildId}/engagement${path}`,
+          headers: {
+            cookie: cookieHeader,
+            origin: 'http://localhost:3000',
+            'x-csrf-token': session.csrfToken,
+          },
+          payload,
+        })
+        .then((res) => res.statusCode);
+      await reachedRedis;
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(await pending).toBe(500);
+      expect(prismaCalls.some((call) => call.method === write)).toBe(false);
+      expect(prismaCalls.some((call) => call.model === 'auditLog')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      rpush.mockRestore();
+      await app.close();
+    }
+  });
+});
+
 describe('engagement: dashboard writes are audited in one transaction', () => {
   const GUILD = '202612230000000301';
   const ACTOR = '202612230000000302';

@@ -16,6 +16,7 @@ import type {
   ReputationLeaderboardEntryDto,
 } from '@pavisie/types/engagement';
 import { getCachedDiscordUser } from '../lib/discord-users';
+import { withEnqueueTimeout } from '../lib/enqueue-timeout';
 import { requireGuildAccess } from '../lib/guild-access';
 import { guildIdParamSchema, paginationQuerySchema, snowflakeSchema } from '../lib/schemas';
 import { writeDashboardAudit } from '../lib/audit';
@@ -34,7 +35,7 @@ const STAFF_PAGE_MAX = 100;
 const MAX_LEADERBOARD_OFFSET = 10_000;
 const PUBLIC_CACHE_CONTROL = 'public, max-age=60';
 
-/** Must stay under {@link REWARD_RECONCILE_RESET_DELAY_MS}, so the delete has settled before the bot syncs roles. */
+/** With the enqueue timeout, must stay under {@link REWARD_RECONCILE_RESET_DELAY_MS}, so the delete has settled before the bot syncs roles. */
 const RESET_TRANSACTION_TIMEOUT_MS = 20_000;
 
 /**
@@ -355,7 +356,7 @@ export default async function engagementRoutes(app: ZodFastifyInstance): Promise
   /**
    * Dashboard-issued XP adjustment. Writes `LevelProfile` directly. When the stored level changes, enqueues
    * `{guildId, userId}` so the bot recomputes reward roles. As with the reset below, the list write comes
-   * first and is held back by `notBefore`: if it fails, no XP has changed, so retrying a `give` can't add the
+   * first and is held back by `notBefore`: if it fails or times out, no XP has changed, so retrying a `give` can't add the
    * XP twice. If the transaction fails instead, the leftover entry only re-syncs the unchanged level.
    */
   app.post(
@@ -380,10 +381,12 @@ export default async function engagementRoutes(app: ZodFastifyInstance): Promise
       const nextLevel = levelFromXp(nextXp);
 
       if (nextLevel !== previousLevel) {
-        await enqueueRewardReconcile(
-          app.redis,
-          [{ guildId, userId }],
-          Date.now() + REWARD_RECONCILE_RESET_DELAY_MS,
+        await withEnqueueTimeout(
+          enqueueRewardReconcile(
+            app.redis,
+            [{ guildId, userId }],
+            Date.now() + REWARD_RECONCILE_RESET_DELAY_MS,
+          ),
         );
       }
 
@@ -437,10 +440,12 @@ export default async function engagementRoutes(app: ZodFastifyInstance): Promise
 
       // Enqueue before delete, but not eligible until the delete has landed. A Redis failure must
       // leave every level row in place and skip the audit.
-      await enqueueRewardReconcile(
-        app.redis,
-        targets.map((id) => ({ guildId, userId: id })),
-        Date.now() + REWARD_RECONCILE_RESET_DELAY_MS,
+      await withEnqueueTimeout(
+        enqueueRewardReconcile(
+          app.redis,
+          targets.map((id) => ({ guildId, userId: id })),
+          Date.now() + REWARD_RECONCILE_RESET_DELAY_MS,
+        ),
       );
       const result = await app.prisma.$transaction(
         async (tx) => {
