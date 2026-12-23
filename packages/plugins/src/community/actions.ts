@@ -3,10 +3,11 @@
 // this file is the impure half both commands/*.ts and jobs/*.ts call into so finalize/close/deliver logic is
 // never duplicated between the manual (slash command) and automatic (job) paths).
 import { randomInt } from 'node:crypto';
-import type { Guild, GuildMember, User } from 'discord.js';
+import { EmbedBuilder, type Guild, type GuildMember, type User } from 'discord.js';
 import type { CommunityEvent, Giveaway, Poll, Reminder, Suggestion } from '@pavisie/database';
-import { redisKey, resolveLocale } from '@pavisie/core';
+import { EMBED_LIMITS, redisKey, resolveLocale, sanitizeEmbedText } from '@pavisie/core';
 import { fetchMemberSafe, resolveTextChannel, safeDm, type PluginContext } from '../sdk';
+import { parseColorHex, type EmbedBuilderPayload } from '../utility/embed-payload';
 import { openTextChannel, type OpenChannelResult } from './channel-access';
 import { classifyDiscordFailure, type DiscordFailure } from './discord-errors';
 import {
@@ -584,7 +585,40 @@ export async function syncSuggestionMessage(ctx: PluginContext, suggestion: Sugg
 // ---------------------------------------------------------------------------
 
 export interface AnnouncementContent {
-  content: string;
+  content?: string;
+  embed?: EmbedBuilderPayload;
+}
+
+function sanitizedAnnouncementField(value: unknown, max: number): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  return sanitizeEmbedText(trimmed, max);
+}
+
+/** Builds a Discord embed from a stored announcement payload. Color-only or empty objects produce no embed. */
+export function buildAnnouncementEmbed(raw?: EmbedBuilderPayload | null): EmbedBuilder | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+
+  const title = sanitizedAnnouncementField(raw.title, EMBED_LIMITS.title);
+  const description = sanitizedAnnouncementField(raw.description, EMBED_LIMITS.description);
+  const footer = sanitizedAnnouncementField(raw.footer, EMBED_LIMITS.footer);
+  const imageUrl = typeof raw.imageUrl === 'string' ? raw.imageUrl.trim() || undefined : undefined;
+
+  if (!title && !description && !footer && !imageUrl) return undefined;
+
+  const embed = new EmbedBuilder();
+  if (title) embed.setTitle(title);
+  if (description) embed.setDescription(description);
+  if (footer) embed.setFooter({ text: footer });
+  if (imageUrl) embed.setImage(imageUrl);
+  try {
+    const color = parseColorHex(typeof raw.colorHex === 'string' ? raw.colorHex : undefined);
+    if (color !== undefined) embed.setColor(color);
+  } catch {
+    // Stored color is malformed (should not happen — validated on write); render without a color.
+  }
+  return embed;
 }
 
 /** Sends a scheduled announcement's message and updates bookkeeping (`lastRunAt`, and disables one-off announcements after their single run). */
@@ -596,10 +630,17 @@ export async function runAnnouncement(ctx: PluginContext, announcementId: string
   if (!guild) return;
   const channel = await resolveTextChannel(guild, announcement.channelId);
   const body = announcement.content as unknown as AnnouncementContent | null;
-  if (!channel || !body?.content) return;
+  const content =
+    typeof body?.content === 'string' && body.content.trim().length > 0 ? body.content.trim() : undefined;
+  const embed = buildAnnouncementEmbed(body?.embed);
+  if (!channel || (!content && !embed)) return;
 
   await channel
-    .send({ content: body.content, allowedMentions: { parse: ['users', 'roles'] } })
+    .send({
+      ...(content ? { content } : {}),
+      ...(embed ? { embeds: [embed] } : {}),
+      allowedMentions: { parse: ['users', 'roles'] },
+    })
     .catch((err) => {
       ctx.logger.warn({ err, announcementId }, 'community: failed to send a scheduled announcement');
     });

@@ -1,5 +1,6 @@
 import { ChannelType, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js';
 import type { Prisma } from '@pavisie/database';
+import { assertPublicHttpUrl, SsrfError } from '@pavisie/core';
 import {
   errorEmbed,
   infoEmbed,
@@ -9,7 +10,13 @@ import {
   type CommandContext,
   type PluginCommand,
 } from '../../sdk';
-import { cancelAnnouncement, type AnnouncementContent } from '../actions';
+import {
+  EmbedPayloadError,
+  isPayloadEmpty,
+  sanitizeEmbedPayload,
+  type EmbedBuilderPayload,
+} from '../../utility/embed-payload';
+import { buildAnnouncementEmbed, cancelAnnouncement, type AnnouncementContent } from '../actions';
 import { isInThePast, nonBlank } from '../command-input';
 import { parseSchedule } from '../schedule';
 
@@ -36,7 +43,46 @@ const data = new SlashCommandBuilder()
           .setRequired(true),
       )
       .addStringOption((opt) =>
-        opt.setName('message').setDescription('The message to send').setRequired(true).setMaxLength(2000),
+        opt
+          .setName('message')
+          .setDescription('Optional plain-text message to send')
+          .setRequired(false)
+          .setMaxLength(2000),
+      )
+      .addStringOption((opt) =>
+        opt
+          .setName('embed_title')
+          .setDescription('Optional embed title')
+          .setRequired(false)
+          .setMaxLength(256),
+      )
+      .addStringOption((opt) =>
+        opt
+          .setName('embed_description')
+          .setDescription('Optional embed description')
+          .setRequired(false)
+          .setMaxLength(4000),
+      )
+      .addStringOption((opt) =>
+        opt
+          .setName('embed_color')
+          .setDescription('Optional embed hex color (e.g. #5865F2)')
+          .setRequired(false)
+          .setMaxLength(7),
+      )
+      .addStringOption((opt) =>
+        opt
+          .setName('embed_footer')
+          .setDescription('Optional embed footer text')
+          .setRequired(false)
+          .setMaxLength(2048),
+      )
+      .addStringOption((opt) =>
+        opt
+          .setName('embed_image')
+          .setDescription('Optional embed image URL (https://)')
+          .setRequired(false)
+          .setMaxLength(500),
       ),
   )
   .addSubcommand((sub) => sub.setName('list').setDescription('List scheduled announcements.'))
@@ -61,8 +107,45 @@ async function handleSchedule(c: CommandContext): Promise<void> {
   const { interaction, ctx, guildId, t } = c;
   const channel = interaction.options.getChannel('channel', true);
   const when = interaction.options.getString('when', true);
-  const message = nonBlank(interaction.options.getString('message', true));
-  if (!message) {
+  const message = nonBlank(interaction.options.getString('message') ?? '');
+
+  let embed: EmbedBuilderPayload;
+  try {
+    embed = sanitizeEmbedPayload({
+      title: interaction.options.getString('embed_title'),
+      description: interaction.options.getString('embed_description'),
+      colorHex: interaction.options.getString('embed_color'),
+      footer: interaction.options.getString('embed_footer'),
+      imageUrl: interaction.options.getString('embed_image'),
+    });
+  } catch (err) {
+    if (err instanceof EmbedPayloadError) {
+      await interaction.reply({ embeds: [errorEmbed(err.message)], ephemeral: true });
+      return;
+    }
+    throw err;
+  }
+
+  if (embed.imageUrl) {
+    try {
+      await assertPublicHttpUrl(embed.imageUrl);
+    } catch (err) {
+      await interaction.reply({
+        embeds: [
+          errorEmbed(
+            t('announce.badImage', {
+              reason: err instanceof SsrfError ? err.message : 'That image URL is not allowed.',
+            }),
+          ),
+        ],
+        ephemeral: true,
+      });
+      return;
+    }
+  }
+
+  const hasEmbed = !isPayloadEmpty(embed);
+  if (!message && !hasEmbed) {
     await interaction.reply({ embeds: [errorEmbed(t('announce.emptyMessage'))], ephemeral: true });
     return;
   }
@@ -86,7 +169,10 @@ async function handleSchedule(c: CommandContext): Promise<void> {
     return;
   }
 
-  const content: AnnouncementContent = { content: message };
+  const content: AnnouncementContent = {
+    ...(message ? { content: message } : {}),
+    ...(hasEmbed ? { embed } : {}),
+  };
   let announcementId: string | null = null;
   try {
     const announcement = await ctx.prisma.scheduledAnnouncement.create({
@@ -134,6 +220,22 @@ async function handleSchedule(c: CommandContext): Promise<void> {
   });
 }
 
+function firstNonEmpty(...values: Array<string | null | undefined>): string | undefined {
+  for (const value of values) {
+    const trimmed = value?.trim();
+    if (trimmed) return trimmed;
+  }
+  return undefined;
+}
+
+/** Short label for list/autocomplete: plain text, embed title/description, `(embed)`, or `(empty)`. */
+export function announcementLabel(body: AnnouncementContent | null): string {
+  const labeled = firstNonEmpty(body?.content, body?.embed?.title, body?.embed?.description);
+  if (labeled) return labeled;
+  if (body?.embed && !isPayloadEmpty(body.embed)) return '(embed)';
+  return '(empty)';
+}
+
 async function handleList(c: CommandContext): Promise<void> {
   const { interaction, ctx, guildId, t } = c;
   const rows = await ctx.prisma.scheduledAnnouncement.findMany({
@@ -150,13 +252,14 @@ async function handleList(c: CommandContext): Promise<void> {
   }
   const lines = rows.map((a) => {
     const body = a.content as unknown as AnnouncementContent | null;
-    const preview = body?.content ? body.content.slice(0, 40) : '(empty)';
+    const label = announcementLabel(body);
+    const preview = label.slice(0, 40);
     const schedule = a.cron
       ? `cron \`${a.cron}\``
       : a.runAt
         ? `once at ${a.runAt.toISOString()}`
         : 'unscheduled';
-    return `${a.enabled ? '🟢' : '⚪'} **${preview}${(body?.content?.length ?? 0) > 40 ? '…' : ''}** in <#${a.channelId}> — ${schedule} · \`${a.id}\``;
+    return `${a.enabled ? '🟢' : '⚪'} **${preview}${label.length > 40 ? '…' : ''}** in <#${a.channelId}> — ${schedule} · \`${a.id}\``;
   });
   await interaction.reply({ embeds: [listEmbed(t('announce.listTitle'), lines)], ephemeral: true });
 }
@@ -182,8 +285,18 @@ async function handlePreview(c: CommandContext): Promise<void> {
     return;
   }
   const body = announcement.content as unknown as AnnouncementContent | null;
+  const embed = buildAnnouncementEmbed(body?.embed);
+  const text = body?.content?.trim() || undefined;
+  if (embed) {
+    await interaction.reply({
+      ...(text ? { content: text } : {}),
+      embeds: [embed],
+      ephemeral: true,
+    });
+    return;
+  }
   await interaction.reply({
-    embeds: [infoEmbed(t('announce.previewTitle'), body?.content ?? '_Empty_')],
+    embeds: [infoEmbed(t('announce.previewTitle'), text ?? '_Empty_')],
     ephemeral: true,
   });
 }
@@ -207,15 +320,14 @@ export const command: PluginCommand = {
       take: 50,
     });
     const matches = rows
-      .filter(
-        (a) =>
-          a.id.includes(query) ||
-          ((a.content as unknown as AnnouncementContent | null)?.content ?? '').toLowerCase().includes(query),
-      )
+      .filter((a) => {
+        const label = announcementLabel(a.content as unknown as AnnouncementContent | null);
+        return a.id.includes(query) || label.toLowerCase().includes(query);
+      })
       .slice(0, 25);
     await c.interaction.respond(
       matches.map((a) => ({
-        name: `${(a.content as unknown as AnnouncementContent | null)?.content ?? a.id}`.slice(0, 100),
+        name: announcementLabel(a.content as unknown as AnnouncementContent | null).slice(0, 100),
         value: a.id,
       })),
     );

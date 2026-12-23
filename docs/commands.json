@@ -3358,8 +3358,38 @@
                 },
                 {
                   "name": "message",
-                  "description": "The message to send",
-                  "required": true,
+                  "description": "Optional plain-text message to send",
+                  "required": false,
+                  "type": "String"
+                },
+                {
+                  "name": "embed_title",
+                  "description": "Optional embed title",
+                  "required": false,
+                  "type": "String"
+                },
+                {
+                  "name": "embed_description",
+                  "description": "Optional embed description",
+                  "required": false,
+                  "type": "String"
+                },
+                {
+                  "name": "embed_color",
+                  "description": "Optional embed hex color (e.g. #5865F2)",
+                  "required": false,
+                  "type": "String"
+                },
+                {
+                  "name": "embed_footer",
+                  "description": "Optional embed footer text",
+                  "required": false,
+                  "type": "String"
+                },
+                {
+                  "name": "embed_image",
+                  "description": "Optional embed image URL (https://)",
+                  "required": false,
                   "type": "String"
                 }
               ]
