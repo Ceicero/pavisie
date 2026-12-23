@@ -108,7 +108,8 @@
   },
   "announce": {
     "badChannel": "I can't post in that channel. I'm missing permission to view the channel or send messages there, or that channel was deleted.",
-    "emptyMessage": "The announcement message can't be empty.",
+    "emptyMessage": "Provide a message or at least one embed field.",
+    "badImage": "That image URL isn't valid: {reason}",
     "past": "That time is already in the past. Use a future date, or a duration like \"2h\".",
     "scheduleFailed": "I couldn't schedule that announcement. Please try again in a moment.",
     "scheduled": "Announcement scheduled for {channel}.",
