@@ -34,13 +34,16 @@ const STAFF_PAGE_MAX = 100;
 const MAX_LEADERBOARD_OFFSET = 10_000;
 const PUBLIC_CACHE_CONTROL = 'public, max-age=60';
 
+/** Must stay under {@link REWARD_RECONCILE_RESET_DELAY_MS}, so the delete has settled before the bot syncs roles. */
+const RESET_TRANSACTION_TIMEOUT_MS = 20_000;
+
 /**
  * Public routes stay closed unless the raw `TRUST_PROXY` value is an integer hop count of at least 1.
  * The parsed env value is not used: `parseInt` would turn `1abc` and `1.5` into `1`, and `0` trusts no
- * proxy so every client shares one address.
+ * proxy so every client shares one address. Surrounding whitespace is ignored, as it is when the env is parsed.
  */
 function publicProxyIsHopCount(): boolean {
-  const raw = process.env.TRUST_PROXY;
+  const raw = process.env.TRUST_PROXY?.trim();
   if (raw === undefined || !/^[0-9]+$/.test(raw)) return false;
   const hops = Number(raw);
   return Number.isSafeInteger(hops) && hops >= 1;
@@ -307,14 +310,17 @@ export default async function engagementRoutes(app: ZodFastifyInstance): Promise
       });
       if (existing) throw new ValidationError('That level already has this role as a reward.');
 
-      const row = await app.prisma.levelReward.create({ data: { guildId, ...request.body } });
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: 'engagement.reward.create',
-        targetType: 'level_reward',
-        targetId: row.id,
-        after: { level: row.level, roleId: row.roleId },
+      const row = await app.prisma.$transaction(async (tx) => {
+        const created = await tx.levelReward.create({ data: { guildId, ...request.body } });
+        await writeDashboardAudit(tx, {
+          guildId,
+          actorId: session.userId,
+          action: 'engagement.reward.create',
+          targetType: 'level_reward',
+          targetId: created.id,
+          after: { level: created.level, roleId: created.roleId },
+        });
+        return created;
       });
       reply.status(201);
       return toLevelRewardDto(row);
@@ -331,20 +337,27 @@ export default async function engagementRoutes(app: ZodFastifyInstance): Promise
       const existing = await app.prisma.levelReward.findFirst({ where: { id: rewardId, guildId } });
       if (!existing) throw new NotFoundError('Level reward not found.');
 
-      await app.prisma.levelReward.delete({ where: { id: rewardId } });
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: 'engagement.reward.delete',
-        targetType: 'level_reward',
-        targetId: rewardId,
+      await app.prisma.$transaction(async (tx) => {
+        await tx.levelReward.delete({ where: { id: rewardId } });
+        await writeDashboardAudit(tx, {
+          guildId,
+          actorId: session.userId,
+          action: 'engagement.reward.delete',
+          targetType: 'level_reward',
+          targetId: rewardId,
+        });
       });
       reply.status(204);
       return null;
     },
   );
 
-  /** Dashboard-issued XP adjustment. Writes `LevelProfile` directly. When the stored level changes, enqueues `{guildId, userId}` so the bot recomputes reward roles. */
+  /**
+   * Dashboard-issued XP adjustment. Writes `LevelProfile` directly. When the stored level changes, enqueues
+   * `{guildId, userId}` so the bot recomputes reward roles. As with the reset below, the list write comes
+   * first and is held back by `notBefore`: if it fails, no XP has changed, so retrying a `give` can't add the
+   * XP twice. If the transaction fails instead, the leftover entry only re-syncs the unchanged level.
+   */
   app.post(
     '/:guildId/engagement/xp-adjust',
     { schema: { params: guildIdParamSchema, body: xpAdjustBodySchema }, preHandler: requireGuildAccess() },
@@ -366,25 +379,31 @@ export default async function engagementRoutes(app: ZodFastifyInstance): Promise
             : Math.max(0, amount);
       const nextLevel = levelFromXp(nextXp);
 
-      const row = await app.prisma.levelProfile.upsert({
-        where: { guildId_userId: { guildId, userId } },
-        create: { guildId, userId, xp: nextXp, level: nextLevel },
-        update: { xp: nextXp, level: nextLevel },
-      });
-
       if (nextLevel !== previousLevel) {
-        await enqueueRewardReconcile(app.redis, [{ guildId, userId }]);
+        await enqueueRewardReconcile(
+          app.redis,
+          [{ guildId, userId }],
+          Date.now() + REWARD_RECONCILE_RESET_DELAY_MS,
+        );
       }
 
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: `engagement.xp.${mode}`,
-        targetType: 'level_profile',
-        targetId: userId,
-        before: { xp: currentXp },
-        after: { xp: nextXp, level: nextLevel },
-        reason,
+      const row = await app.prisma.$transaction(async (tx) => {
+        const updated = await tx.levelProfile.upsert({
+          where: { guildId_userId: { guildId, userId } },
+          create: { guildId, userId, xp: nextXp, level: nextLevel },
+          update: { xp: nextXp, level: nextLevel },
+        });
+        await writeDashboardAudit(tx, {
+          guildId,
+          actorId: session.userId,
+          action: `engagement.xp.${mode}`,
+          targetType: 'level_profile',
+          targetId: userId,
+          before: { xp: currentXp },
+          after: { xp: nextXp, level: nextLevel },
+          reason,
+        });
+        return updated;
       });
 
       return toLevelProfileDto(row);
@@ -396,7 +415,7 @@ export default async function engagementRoutes(app: ZodFastifyInstance): Promise
    * Reward roles are not edited here — each affected user is pushed onto the reward-reconcile list
    * so the bot removes them. The list write happens first, with `notBefore` 30s ahead so a worker
    * that is already draining the list cannot sync the old level. If the write fails, no row is
-   * deleted and nothing is audited. Requires the same dashboard admin session as the other writes.
+   * deleted and nothing is audited. The delete and its audit row commit together. Requires the same dashboard admin session as the other writes.
    */
   app.post(
     '/:guildId/engagement/reset',
@@ -423,15 +442,21 @@ export default async function engagementRoutes(app: ZodFastifyInstance): Promise
         targets.map((id) => ({ guildId, userId: id })),
         Date.now() + REWARD_RECONCILE_RESET_DELAY_MS,
       );
-      const result = await app.prisma.levelProfile.deleteMany({ where });
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: 'engagement.level.reset',
-        targetType: 'level_profile',
-        targetId: userId ?? 'all',
-        after: { count: result.count },
-      });
+      const result = await app.prisma.$transaction(
+        async (tx) => {
+          const deleted = await tx.levelProfile.deleteMany({ where });
+          await writeDashboardAudit(tx, {
+            guildId,
+            actorId: session.userId,
+            action: 'engagement.level.reset',
+            targetType: 'level_profile',
+            targetId: userId ?? 'all',
+            after: { count: deleted.count },
+          });
+          return deleted;
+        },
+        { timeout: RESET_TRANSACTION_TIMEOUT_MS },
+      );
 
       return { count: result.count };
     },

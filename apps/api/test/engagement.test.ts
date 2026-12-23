@@ -655,6 +655,7 @@ describe('engagement xp-adjust reward reconcile', () => {
       'x-csrf-token': session.csrfToken,
     };
 
+    const started = Date.now();
     const give = await app.inject({
       method: 'POST',
       url: `/guilds/${GUILD}/engagement/xp-adjust`,
@@ -681,13 +682,145 @@ describe('engagement xp-adjust reward reconcile', () => {
 
     const raw = await redis.lrange(rewardReconcileListKey(), 0, -1);
     const queued = raw
-      .map((item) => JSON.parse(item) as { guildId: string; userId: string })
+      .map((item) => JSON.parse(item) as { guildId: string; userId: string; notBefore?: number })
       .filter((entry) => entry.guildId === GUILD);
     expect(queued).toEqual([
-      { guildId: GUILD, userId: TARGET },
-      { guildId: GUILD, userId: TARGET },
+      { guildId: GUILD, userId: TARGET, notBefore: expect.any(Number) },
+      { guildId: GUILD, userId: TARGET, notBefore: expect.any(Number) },
     ]);
+    // Held back, so the bot can't sync the old level before the XP write commits.
+    for (const entry of queued) {
+      expect(entry.notBefore).toBeGreaterThanOrEqual(started + REWARD_RECONCILE_RESET_DELAY_MS);
+    }
     await app.close();
+  });
+
+  it('returns 500 and changes no XP when reconcile enqueue fails, so a retried give is not doubled', async () => {
+    const guildId = '202612230000000201';
+    const actorId = '202612230000000202';
+    const { app, redis, prismaCalls } = await buildTestApp({
+      guild: { findUnique: async () => ({ id: guildId, botPresent: true }) },
+    });
+    const { cookieHeader, session } = await loginAs(app, redis, { userId: actorId });
+    await seedUserGuilds(redis, actorId, [{ id: guildId, owner: true, permissions: '8' }]);
+    const rpush = vi.spyOn(redis, 'rpush').mockRejectedValue(new Error('redis unavailable'));
+
+    try {
+      const res = await app.inject({
+        method: 'POST',
+        url: `/guilds/${guildId}/engagement/xp-adjust`,
+        headers: { cookie: cookieHeader, origin: 'http://localhost:3000', 'x-csrf-token': session.csrfToken },
+        payload: { userId: TARGET, mode: 'give', amount: 100 },
+      });
+      expect(res.statusCode).toBe(500);
+      expect(rpush).toHaveBeenCalledTimes(1);
+      expect(prismaCalls.some((call) => call.model === 'levelProfile' && call.method === 'upsert')).toBe(
+        false,
+      );
+      expect(prismaCalls.some((call) => call.model === 'auditLog')).toBe(false);
+    } finally {
+      rpush.mockRestore();
+      await app.close();
+    }
+  });
+});
+
+describe('engagement: dashboard writes are audited in one transaction', () => {
+  const GUILD = '202612230000000301';
+  const ACTOR = '202612230000000302';
+  const TARGET = '202612230000000303';
+  const reward = { id: 'reward_1', guildId: GUILD, level: 5, roleId: ROLE_ID, createdAt: new Date() };
+
+  const cases = [
+    {
+      name: 'reward create',
+      method: 'POST',
+      path: '/rewards',
+      payload: { level: 5, roleId: ROLE_ID },
+      existingReward: null,
+      write: 'levelReward.create',
+      status: 201,
+    },
+    {
+      name: 'reward delete',
+      method: 'DELETE',
+      path: '/rewards/reward_1',
+      payload: undefined,
+      existingReward: reward,
+      write: 'levelReward.delete',
+      status: 204,
+    },
+    {
+      name: 'xp adjust',
+      method: 'POST',
+      path: '/xp-adjust',
+      payload: { userId: TARGET, mode: 'give', amount: 100 },
+      existingReward: null,
+      write: 'levelProfile.upsert',
+      status: 200,
+    },
+    {
+      name: 'level reset',
+      method: 'POST',
+      path: '/reset',
+      payload: { userId: TARGET },
+      existingReward: null,
+      write: 'levelProfile.deleteMany',
+      status: 200,
+    },
+  ] as const;
+
+  async function send(c: (typeof cases)[number], auditFails: boolean) {
+    const { app, redis, prismaCalls } = await buildTestApp({
+      guild: { findUnique: async () => ({ id: GUILD, botPresent: true }) },
+      levelReward: {
+        findFirst: async () => c.existingReward,
+        create: async () => reward,
+        delete: async () => reward,
+      },
+      levelProfile: {
+        findUnique: async () => null,
+        upsert: async () => ({ userId: TARGET, xp: 100, level: 1, messages: 0, voiceMinutes: 0 }),
+        deleteMany: async () => ({ count: 1 }),
+      },
+      ...(auditFails && {
+        auditLog: {
+          create: async () => {
+            throw new Error('audit write failed');
+          },
+        },
+      }),
+    });
+    const { cookieHeader, session } = await loginAs(app, redis, { userId: ACTOR });
+    await seedUserGuilds(redis, ACTOR, [{ id: GUILD, owner: true, permissions: '8' }]);
+    prismaCalls.length = 0;
+    const res = await app.inject({
+      method: c.method,
+      url: `/guilds/${GUILD}/engagement${c.path}`,
+      headers: { cookie: cookieHeader, origin: 'http://localhost:3000', 'x-csrf-token': session.csrfToken },
+      ...(c.payload ? { payload: c.payload } : {}),
+    });
+    await app.close();
+    const flow = prismaCalls
+      .filter((call) => [c.write, 'auditLog.create'].includes(`${call.model}.${call.method}`))
+      .map((call) => `${call.model}.${call.method}:${call.inTransaction === true}`);
+    return { status: res.statusCode, flow };
+  }
+
+  // The stub doesn't emulate rollback. These show both writes use the transaction client and that an audit
+  // failure reaches the transaction instead of being swallowed; undoing the first write is then Postgres's job.
+  it.each(cases)('$name writes then audits on the transaction client', async (c) => {
+    expect(await send(c, false)).toEqual({
+      status: c.status,
+      flow: [`${c.write}:true`, 'auditLog.create:true'],
+    });
+  });
+
+  it.each(cases)('$name answers 500 when the audit write fails', async (c) => {
+    expect(await send(c, true)).toEqual({
+      status: 500,
+      flow: [`${c.write}:true`, 'auditLog.create:true'],
+    });
   });
 });
 
@@ -1093,7 +1226,8 @@ describe('public leveling leaderboard', () => {
       { guildId: '910000000000000034', trust: '0' },
       { guildId: '910000000000000035', trust: '1abc' },
       { guildId: '910000000000000036', trust: '1.5' },
-      { guildId: '910000000000000037', trust: ' 1' },
+      { guildId: '910000000000000037', trust: '1 2' },
+      { guildId: '910000000000000038', trust: ' ' },
     ];
     for (const item of cases) {
       setTrustProxy(item.trust);
@@ -1116,20 +1250,23 @@ describe('public leveling leaderboard', () => {
       await app.close();
     }
 
-    setTrustProxy('1');
-    const { app } = await buildTestApp({
-      guild: { findUnique: async () => ({ id: PUBLIC_PROXY_HOP_GUILD, botPresent: true }) },
-      pluginConfig: { findUnique: async () => enabledConfig() },
-      levelProfile: { findMany: async () => [], count: async () => 0 },
-    });
-    const open = await app.inject({
-      method: 'GET',
-      url: `/guilds/${PUBLIC_PROXY_HOP_GUILD}/engagement/leaderboard/public`,
-    });
-    expect(open.statusCode).toBe(200);
-    expect(open.json().items).toEqual([]);
-    expect(open.headers['cache-control']).toBe('public, max-age=60');
-    await app.close();
+    // Surrounding whitespace is fine: the env parser trims too, so Fastify does trust one hop.
+    for (const trust of ['1', ' 1', '1\n']) {
+      setTrustProxy(trust);
+      const { app } = await buildTestApp({
+        guild: { findUnique: async () => ({ id: PUBLIC_PROXY_HOP_GUILD, botPresent: true }) },
+        pluginConfig: { findUnique: async () => enabledConfig() },
+        levelProfile: { findMany: async () => [], count: async () => 0 },
+      });
+      const open = await app.inject({
+        method: 'GET',
+        url: `/guilds/${PUBLIC_PROXY_HOP_GUILD}/engagement/leaderboard/public`,
+      });
+      expect(open.statusCode, JSON.stringify(trust)).toBe(200);
+      expect(open.json().items).toEqual([]);
+      expect(open.headers['cache-control']).toBe('public, max-age=60');
+      await app.close();
+    }
   });
 
   it('uses the same status, body, and headers for every public 404', async () => {

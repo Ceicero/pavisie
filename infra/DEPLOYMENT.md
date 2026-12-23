@@ -120,7 +120,7 @@ it) instead collapses every visitor onto the platform's own proxy IP, so everyon
 
 The public leveling routes (`GET /guilds/:guildId/engagement/leaderboard/public` and
 `GET /guilds/:guildId/engagement/rank/:userId`) stay closed (404) unless `TRUST_PROXY` is exactly an integer hop
-count of at least 1: digits only, so not `true`, `0` or a value with spaces. When they are closed, the API logs
+count of at least 1: digits only, so not `true` or `0` (spaces around the number are ignored). When they are closed, the API logs
 "Public leveling leaderboard routes are closed because TRUST_PROXY is not a numeric hop count." at startup.
 
 **`dashboard` only** (still a real Next.js app — see §1's topology note. `NEXT_PUBLIC_*` vars are
