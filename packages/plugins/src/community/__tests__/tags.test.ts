@@ -2,11 +2,14 @@ import { describe, expect, it } from 'vitest';
 import type { Guild, User } from 'discord.js';
 import {
   TAG_NAME_RE,
+  TAG_RESPONSE_DELIMITER,
   isValidTagName,
   matchesTrigger,
   normalizeTagName,
   parseStoredTagEmbed,
+  pickTagResponse,
   renderTag,
+  splitTagResponses,
   tagBodySchema,
   tagTemplateVars,
   tagTriggerCooldownKey,
@@ -86,6 +89,54 @@ describe('matchesTrigger', () => {
     expect(matchesTrigger('anything', { triggerMode: 'NONE', trigger: 'anything' })).toBe(false);
     expect(matchesTrigger('anything', { triggerMode: 'EXACT', trigger: '' })).toBe(false);
     expect(matchesTrigger('', { triggerMode: 'EXACT', trigger: 'x' })).toBe(false);
+  });
+});
+
+describe('splitTagResponses', () => {
+  it('exports the ||| delimiter used to separate random variants', () => {
+    expect(TAG_RESPONSE_DELIMITER).toBe('|||');
+  });
+
+  it('returns a single-variant string unchanged, including Discord ||spoiler|| markdown', () => {
+    expect(splitTagResponses('Read the rules')).toEqual(['Read the rules']);
+    expect(splitTagResponses('hello ||secret|| world')).toEqual(['hello ||secret|| world']);
+    expect(splitTagResponses('||only spoiler||')).toEqual(['||only spoiler||']);
+  });
+
+  it('splits on |||, trims segments, and drops blank segments around the delimiter', () => {
+    expect(splitTagResponses('alpha|||beta|||gamma')).toEqual(['alpha', 'beta', 'gamma']);
+    expect(splitTagResponses('  alpha  |||  beta  ')).toEqual(['alpha', 'beta']);
+    expect(splitTagResponses('alpha|||   |||beta')).toEqual(['alpha', 'beta']);
+    expect(splitTagResponses('|||alpha|||beta|||')).toEqual(['alpha', 'beta']);
+  });
+
+  it('keeps the original string when fewer than two non-empty variants remain', () => {
+    expect(splitTagResponses('hello|||')).toEqual(['hello|||']);
+    expect(splitTagResponses('|||hello')).toEqual(['|||hello']);
+    expect(splitTagResponses('hello|||   ')).toEqual(['hello|||   ']);
+    expect(splitTagResponses('|||')).toEqual(['|||']);
+  });
+});
+
+describe('pickTagResponse', () => {
+  const multi = 'first|||middle|||last';
+
+  it('selects the first, middle, and last variant from injected rng values', () => {
+    expect(pickTagResponse(multi, () => 0)).toBe('first');
+    expect(pickTagResponse(multi, () => 0.4)).toBe('middle');
+    expect(pickTagResponse(multi, () => 0.99)).toBe('last');
+  });
+
+  it('clamps rng values at and beyond the unit interval onto a valid variant', () => {
+    expect(pickTagResponse(multi, () => -0.5)).toBe('first');
+    expect(pickTagResponse(multi, () => 1)).toBe('last');
+    expect(pickTagResponse(multi, () => 1.7)).toBe('last');
+  });
+
+  it('returns a single-variant tag unchanged, including trailing ||| and ||spoiler|| markdown', () => {
+    expect(pickTagResponse('plain text', () => 0.9)).toBe('plain text');
+    expect(pickTagResponse('hello|||', () => 0)).toBe('hello|||');
+    expect(pickTagResponse('see ||spoiler|| here', () => 0.5)).toBe('see ||spoiler|| here');
   });
 });
 
@@ -203,6 +254,40 @@ describe('renderTag', () => {
       expect(rendered.allowedMentions.roles).toBeUndefined();
       expect(rendered.allowedMentions).toEqual({ parse: [] });
     }
+  });
+
+  it('picks a random variant before the {mention} check so allowedMentions follow the chosen text', () => {
+    const tag = { content: 'hi {mention}|||plain hello', embed: null };
+
+    const withMention = renderTag(tag, vars, '123', { rng: () => 0 });
+    expect(withMention.content).toBe('hi <@123>');
+    expect(withMention.allowedMentions).toEqual({ parse: [], users: ['123'] });
+
+    const withoutMention = renderTag(tag, vars, '123', { rng: () => 0.9 });
+    expect(withoutMention.content).toBe('plain hello');
+    expect(withoutMention.allowedMentions).toEqual({ parse: [] });
+  });
+
+  it('substitutes {args} and other variables inside the chosen variant', () => {
+    const built = tagTemplateVars(invoker, guild, 'from-show');
+    const rendered = renderTag(
+      { content: 'plain hello|||said {args} to {user} on {server}', embed: null },
+      built,
+      '123',
+      { rng: () => 0.9 },
+    );
+    expect(rendered.content).toBe('said from-show to brandon on Pavisie HQ');
+  });
+
+  it('omits content when the chosen {args}-only variant renders empty', () => {
+    const rendered = renderTag(
+      { content: 'hello there|||{args}', embed: null },
+      tagTemplateVars(invoker, guild),
+      '123',
+      { rng: () => 0.9 },
+    );
+    expect(rendered.content).toBeUndefined();
+    expect(rendered.embeds).toBeUndefined();
   });
 });
 

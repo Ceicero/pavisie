@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ApplicationCommandOptionType,
   type ChatInputCommandInteraction,
@@ -398,6 +398,33 @@ describe('/tag show — {args} substitution', () => {
     expect(shown.replies[0]?.content).toBeUndefined();
     expect(shown.replies[0]?.embeds?.[0]?.data.description).toContain(realT('tag.emptyRendered'));
     expect(shown.updates).toHaveLength(0);
+  });
+});
+
+describe('/tag show — random variants', () => {
+  beforeEach(async () => {
+    await new RedisMock().flushall();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('posts the selected random variant without the ||| delimiter', async () => {
+    const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(0.9);
+    try {
+      const multiTag = { ...tagRow, name: 'greet', content: 'hello there|||welcome back' };
+      const shown = buildShowContext({ userId: 'member-random', tag: multiTag });
+      await tagCommand.execute(shown.c);
+
+      expect(shown.replies).toHaveLength(1);
+      expect(shown.replies[0]?.content).toBe('welcome back');
+      expect(shown.replies[0]?.content).not.toContain('|||');
+      expect(shown.replies[0]?.ephemeral).toBe(false);
+      expect(shown.updates).toEqual([{ where: { id: 'tag1' }, data: { uses: { increment: 1 } } }]);
+    } finally {
+      randomSpy.mockRestore();
+    }
   });
 });
 

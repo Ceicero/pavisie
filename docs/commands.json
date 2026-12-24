@@ -3623,7 +3623,7 @@
                 },
                 {
                   "name": "content",
-                  "description": "Plain-text content. Vars: {user} {user.tag} {server} {memberCount} {mention} {args}",
+                  "description": "Text. Vars: {user} {user.tag} {server} {memberCount} {mention} {args}. Split random with |||",
                   "required": false,
                   "type": "String"
                 },
