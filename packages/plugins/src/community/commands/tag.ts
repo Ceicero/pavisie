@@ -98,7 +98,7 @@ const data = new SlashCommandBuilder()
         opt
           .setName('content')
           .setDescription(
-            'Plain-text content. Vars: {user} {user.tag} {server} {memberCount} {mention} {args}',
+            'Text. Vars: {user} {user.tag} {server} {memberCount} {mention} {args}. Split random with |||',
           )
           .setRequired(false)
           .setMaxLength(TAG_CONTENT_MAX),

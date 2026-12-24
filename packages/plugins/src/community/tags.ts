@@ -27,6 +27,39 @@ export interface TagTemplateVars extends TemplateVars {
   args: string;
 }
 
+/** Delimiter that separates random response variants in a tag's stored content. */
+export const TAG_RESPONSE_DELIMITER = '|||';
+
+/**
+ * Splits tag content into random-response variants. A string without `|||` is returned as a single
+ * variant so Discord `||spoiler||` markdown stays intact. Blank segments around `|||` are dropped;
+ * if fewer than two non-empty variants remain, the original string is returned unchanged.
+ */
+export function splitTagResponses(content: string): string[] {
+  if (!content.includes(TAG_RESPONSE_DELIMITER)) {
+    return [content];
+  }
+  const variants = content
+    .split(TAG_RESPONSE_DELIMITER)
+    .map((segment) => segment.trim())
+    .filter((segment) => segment.length > 0);
+  if (variants.length < 2) {
+    return [content];
+  }
+  return variants;
+}
+
+/** Picks one response variant. Single-variant tags (including malformed `|||`) pass through unchanged. */
+export function pickTagResponse(content: string, rng: () => number = Math.random): string {
+  const variants = splitTagResponses(content);
+  if (variants.length <= 1) {
+    return variants[0] ?? content;
+  }
+  const r = rng();
+  const idx = Math.min(variants.length - 1, Math.max(0, Math.floor(r * variants.length)));
+  return variants[idx]!;
+}
+
 /** Builds the fixed template variable set for a tag invoked by (or triggered by a message from) `user` in `guild`. */
 export function tagTemplateVars(user: User, guild: Guild, args?: string | null): TagTemplateVars {
   return {
@@ -58,16 +91,22 @@ export function renderTag(
   tag: RenderableTag,
   vars: TemplateVars & { args?: string },
   invokerId?: string,
+  options?: { rng?: () => number },
 ): RenderedTag {
+  const chosenContent =
+    typeof tag.content === 'string' && tag.content.trim().length > 0
+      ? pickTagResponse(tag.content, options?.rng)
+      : undefined;
   // Only plain-text content can ping; embed text is mention-stripped by `sanitizeEmbedText` below anyway.
-  const usesMention = typeof tag.content === 'string' && tag.content.includes('{mention}');
+  // Check the chosen variant so a sibling variant with `{mention}` does not whitelist the invoker.
+  const usesMention = typeof chosenContent === 'string' && chosenContent.includes('{mention}');
   const allowedMentions: MessageMentionOptions =
     invokerId && usesMention ? { parse: [], users: [invokerId] } : { parse: [] };
 
   const out: RenderedTag = { allowedMentions };
 
-  if (typeof tag.content === 'string' && tag.content.trim().length > 0) {
-    const renderedContent = renderTemplate(tag.content, vars);
+  if (typeof chosenContent === 'string') {
+    const renderedContent = renderTemplate(chosenContent, vars);
     if (renderedContent.trim().length > 0) {
       out.content = truncate(renderedContent, 2000);
     }
