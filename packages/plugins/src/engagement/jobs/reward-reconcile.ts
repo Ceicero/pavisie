@@ -20,7 +20,7 @@ import {
  *
  * A thrown role sync, or any other error that is not permanent, is appended again with `attempts` and
  * `notBefore` (BullMQ exponential backoff, one minute then two). An entry whose `notBefore` is still
- * ahead — including a reset entry held for 30s so the profile delete can finish — is put back without
+ * ahead — including a dashboard reset or XP-adjust entry held for 30s so its write can finish — is put back without
  * a role write. Unknown member / unknown guild are dropped quietly. Missing permissions is logged once
  * and dropped. The third failure is logged once and dropped.
  */

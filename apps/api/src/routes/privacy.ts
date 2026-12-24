@@ -12,6 +12,7 @@ import { defaultRetentionPolicy, type DataRequest } from '@pavisie/database';
 import type { DataRequestDto, Paginated, RetentionPolicyDto } from '@pavisie/types';
 import { writeDashboardAudit } from '../lib/audit';
 import { toDataRequestDto, toRetentionPolicyDto } from '../lib/dto';
+import { withEnqueueTimeout } from '../lib/enqueue-timeout';
 import { requireGuildAccess } from '../lib/guild-access';
 import { guildIdParamSchema, paginationQuerySchema } from '../lib/schemas';
 
@@ -30,24 +31,6 @@ const retentionPatchSchema = z.object({
 });
 
 const deleteBodySchema = z.object({ confirm: z.string().min(1) });
-
-const QUEUE_ADD_TIMEOUT_MS = 5000;
-
-/** Rejects if `add` hasn't settled in time: the shared Redis client retries forever, so an outage never rejects by itself. */
-async function addWithTimeout(add: Promise<unknown>): Promise<void> {
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(
-      () => reject(new Error('Timed out adding the job to the queue.')),
-      QUEUE_ADD_TIMEOUT_MS,
-    );
-  });
-  try {
-    await Promise.race([add, timeout]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
 
 /**
  * Records a data request together with its audit row, then queues the job that carries it out.
@@ -79,7 +62,7 @@ async function submitDataRequest(
   });
 
   try {
-    await addWithTimeout(
+    await withEnqueueTimeout(
       app.queues
         .dataRequests()
         .add(type === 'EXPORT' ? 'export' : 'delete', { requestId: row.id, guildId, requestedBy }),
