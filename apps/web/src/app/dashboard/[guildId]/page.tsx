@@ -24,7 +24,8 @@ export default function GuildOverviewPage() {
   const { guildId } = useParams<{ guildId: string }>();
   const { data, isLoading, error, refetch } = useGuild(guildId);
 
-  if (error) return <ErrorState error={error} onRetry={() => refetch()} />;
+  // A failed background refetch keeps the cached overview; only show the error when nothing is loaded.
+  if (error && !data) return <ErrorState error={error} onRetry={() => refetch()} />;
 
   if (isLoading || !data) {
     return (
