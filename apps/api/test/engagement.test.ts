@@ -18,6 +18,7 @@ import {
   withPublicDiscordLookupConcurrency,
 } from '../src/lib/discord-users';
 import { buildTestApp, loginAs, seedUserGuilds } from './helpers/build-test-app';
+import { pluginConfigFake } from './helpers/plugin-config-fake';
 
 const GUILD_ID = '111111111111111111';
 const USER_ID = '222222222222222222';
@@ -40,20 +41,8 @@ async function authedApp() {
 
 /** In-memory `PluginConfig` fake — enough for a PUT to actually be visible to a subsequent GET. */
 function pluginConfigOverrides() {
-  const store = new Map<string, Record<string, unknown>>();
-  const keyOf = (args: { where: { guildId_pluginId: { guildId: string; pluginId: string } } }) =>
-    `${args.where.guildId_pluginId.guildId}:${args.where.guildId_pluginId.pluginId}`;
-
   return {
-    pluginConfig: {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- test fake, args shape mirrors Prisma's generated types
-      findUnique: async (args: any) => (store.has(keyOf(args)) ? { config: store.get(keyOf(args)) } : null),
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- test fake
-      upsert: async (args: any) => {
-        store.set(keyOf(args), args.create.config);
-        return { config: args.create.config };
-      },
-    },
+    pluginConfig: pluginConfigFake(),
   };
 }
 

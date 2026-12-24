@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { buildTestApp, loginAs, seedUserGuilds } from './helpers/build-test-app';
+import { pluginConfigFake } from './helpers/plugin-config-fake';
 
 const GUILD_ID = '444444444444444444';
 const USER_ID = '555555555555555555';
@@ -115,25 +116,11 @@ describe('plugin enable/disable', () => {
 /** Minimal stateful `PluginConfig` fake so GET reflects what a prior PUT stored, like the real Postgres-backed store. */
 function pluginConfigOverrides() {
   const store = new Map<string, Record<string, unknown>>();
-  const keyOf = (guildId: string, pluginId: string) => `${guildId}:${pluginId}`;
 
   return {
     store,
     overrides: {
-      pluginConfig: {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- test fake, args shape mirrors Prisma's generated types
-        findUnique: async (args: any) => {
-          const { guildId, pluginId } = args.where.guildId_pluginId;
-          const config = store.get(keyOf(guildId, pluginId));
-          return config ? { config } : null;
-        },
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- test fake
-        upsert: async (args: any) => {
-          const { guildId, pluginId } = args.where.guildId_pluginId;
-          store.set(keyOf(guildId, pluginId), args.create.config);
-          return { config: args.create.config };
-        },
-      },
+      pluginConfig: pluginConfigFake(store),
       guild: { findUnique: async () => ({ id: GUILD_ID, botPresent: true }) },
     },
   };

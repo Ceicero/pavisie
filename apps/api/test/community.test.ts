@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { redisKey } from '@pavisie/core';
 import { buildTestApp, loginAs, seedUserGuilds } from './helpers/build-test-app';
+import { pluginConfigFake } from './helpers/plugin-config-fake';
 
 const GUILD_ID = '111111111111111111';
 const USER_ID = '222222222222222222';
@@ -263,20 +264,8 @@ describe('community events', () => {
 
 describe('economy settings', () => {
   it('GET returns manifest defaults, PUT persists a patch', async () => {
-    const store = new Map<string, Record<string, unknown>>();
     const { app, cookieHeader, mutHeaders } = await authedApp({
-      pluginConfig: {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- test fake, args shape mirrors Prisma's generated types
-        findUnique: async (args: any) =>
-          store.has(args.where.guildId_pluginId.pluginId)
-            ? { config: store.get(args.where.guildId_pluginId.pluginId) }
-            : null,
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- test fake
-        upsert: async (args: any) => {
-          store.set(args.where.guildId_pluginId.pluginId, args.create.config);
-          return { config: args.create.config };
-        },
-      },
+      pluginConfig: pluginConfigFake(),
     });
 
     const before = await app.inject({
@@ -896,21 +885,9 @@ describe('community birthdays', () => {
   });
 
   it('PUT config persists the patch over defaults and writes an audit entry', async () => {
-    const store = new Map<string, Record<string, unknown>>();
     const audits: unknown[] = [];
     const { app, mutHeaders } = await authedApp({
-      pluginConfig: {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- test fake, args shape mirrors Prisma's generated types
-        findUnique: async (args: any) =>
-          store.has(args.where.guildId_pluginId.pluginId)
-            ? { config: store.get(args.where.guildId_pluginId.pluginId) }
-            : null,
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any -- test fake
-        upsert: async (args: any) => {
-          store.set(args.where.guildId_pluginId.pluginId, args.create.config);
-          return { config: args.create.config };
-        },
-      },
+      pluginConfig: pluginConfigFake(),
       auditLog: {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any -- test fake
         create: async (args: any) => {

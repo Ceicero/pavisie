@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { PrismaStubOverrides } from '@pavisie/plugins/sdk/testing';
 import { describe, expect, it } from 'vitest';
 import { buildTestApp, loginAs, seedUserGuilds } from './helpers/build-test-app';
+import { pluginConfigFake } from './helpers/plugin-config-fake';
 
 const GUILD_ID = '111111111111111111';
 const USER_ID = '222222222222222222';
@@ -59,40 +60,13 @@ interface FakeRecord {
 function enforcerOverrides() {
   const policies = new Map<string, FakePolicy>();
   const records = new Map<string, FakeRecord>();
-  // `GuildConfigStore.getConfig`/`setConfig` (backing the settings routes) read/write `PluginConfig` and
-  // invalidate their Redis cache on every write — so the settings PUT->GET round trip needs a real, stateful
-  // `pluginConfig` fake, not the generic stub's always-`null`/always-`undefined` defaults.
-  const pluginConfigRows = new Map<
-    string,
-    { guildId: string; pluginId: string; config: Record<string, unknown>; version: number }
-  >();
 
   return {
     store: { policies, records },
     overrides: {
       guild: { findUnique: async () => ({ id: GUILD_ID, botPresent: true }) },
-      pluginConfig: {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        findUnique: async (args: any) =>
-          pluginConfigRows.get(
-            `${args.where.guildId_pluginId.guildId}:${args.where.guildId_pluginId.pluginId}`,
-          ) ?? null,
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        upsert: async (args: any) => {
-          const key = `${args.where.guildId_pluginId.guildId}:${args.where.guildId_pluginId.pluginId}`;
-          const existing = pluginConfigRows.get(key);
-          const row = existing
-            ? { ...existing, config: args.update.config, version: existing.version + 1 }
-            : {
-                guildId: args.create.guildId,
-                pluginId: args.create.pluginId,
-                config: args.create.config,
-                version: 1,
-              };
-          pluginConfigRows.set(key, row);
-          return row;
-        },
-      },
+      // Stateful so the settings PUT->GET round trip through `GuildConfigStore` works.
+      pluginConfig: pluginConfigFake(),
       enforcerPolicy: {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any -- test fake, args shape mirrors Prisma's generated types
         findMany: async (args: any) =>

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { PrismaStubOverrides } from '@pavisie/plugins/sdk/testing';
 import { describe, expect, it } from 'vitest';
 import { buildTestApp, loginAs, seedUserGuilds } from './helpers/build-test-app';
+import { pluginConfigFake } from './helpers/plugin-config-fake';
 
 const GUILD_ID = '111111111111111111';
 const USER_ID = '222222222222222222';
@@ -153,33 +154,7 @@ function moderationOverrides() {
           return { count: 1 };
         },
       },
-      pluginConfig: {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        findUnique: async (args: any) => {
-          const key = `${args.where.guildId_pluginId.guildId}:${args.where.guildId_pluginId.pluginId}`;
-          const config = pluginConfig.get(key);
-          return config
-            ? {
-                guildId: args.where.guildId_pluginId.guildId,
-                pluginId: args.where.guildId_pluginId.pluginId,
-                config,
-                version: 1,
-              }
-            : null;
-        },
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        upsert: async (args: any) => {
-          const key = `${args.where.guildId_pluginId.guildId}:${args.where.guildId_pluginId.pluginId}`;
-          const config = (args.create?.config ?? args.update?.config) as Record<string, unknown>;
-          pluginConfig.set(key, config);
-          return {
-            guildId: args.where.guildId_pluginId.guildId,
-            pluginId: args.where.guildId_pluginId.pluginId,
-            config,
-            version: 1,
-          };
-        },
-      },
+      pluginConfig: pluginConfigFake(pluginConfig),
     },
   };
 }
