@@ -40,7 +40,8 @@ export function InboundWebhooksList({ guildId }: { guildId: string }) {
   const [pendingDelete, setPendingDelete] = React.useState<string | null>(null);
   const [savingTimestampIds, setSavingTimestampIds] = React.useState<ReadonlySet<string>>(() => new Set());
 
-  if (error) return <ErrorState error={error} onRetry={() => refetch()} />;
+  // A failed background refetch keeps the cached webhooks; only show the error when nothing is loaded.
+  if (error && !data) return <ErrorState error={error} onRetry={() => refetch()} />;
   if (isLoading) {
     return (
       <div className="space-y-2">
