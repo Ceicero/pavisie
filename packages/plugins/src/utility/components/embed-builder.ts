@@ -25,6 +25,8 @@ import {
   buildCustomId,
   errorEmbed,
   PendingStore,
+  successEmbed,
+  type CommandContext,
   type ComponentContext,
   type ComponentHandler,
 } from '../../sdk';
@@ -37,6 +39,8 @@ import {
   sanitizeEmbedPayload,
   type EmbedBuilderPayload,
 } from '../embed-payload';
+import type { UtilityConfig } from '../manifest';
+import { SAVED_EMBED_MAX, upsertSavedEmbed } from '../saved-embeds';
 
 const PENDING_TTL_SECONDS = 600;
 
@@ -111,10 +115,14 @@ function buildPreviewComponents(ownerId: string, pendingId: string) {
     .setCustomId(buildCustomId('utility', 'embed-import', ownerId, pendingId))
     .setLabel('Import JSON')
     .setStyle(ButtonStyle.Secondary);
+  const saveButton = new ButtonBuilder()
+    .setCustomId(buildCustomId('utility', 'embed-save', ownerId, pendingId))
+    .setLabel('Save')
+    .setStyle(ButtonStyle.Primary);
 
   return [
     new ActionRowBuilder<ChannelSelectMenuBuilder>().addComponents(channelSelect),
-    new ActionRowBuilder<ButtonBuilder>().addComponents(editButton, importButton),
+    new ActionRowBuilder<ButtonBuilder>().addComponents(editButton, importButton, saveButton),
   ];
 }
 
@@ -160,7 +168,7 @@ async function finishModalSubmit(
 }
 
 function previewMessage(
-  c: ComponentContext,
+  c: { t: ComponentContext['t'] },
   ownerId: string,
   pendingId: string,
   payload: EmbedBuilderPayload,
@@ -174,6 +182,23 @@ function previewMessage(
     allowedMentions: BLOCK_ALL_PINGS,
     ephemeral: true,
   };
+}
+
+/**
+ * Stores `payload` as a pending draft and replies with the same live preview `/embed builder` uses
+ * (Send to channel / Edit / Import JSON / Save). Used by `/embed load` so a saved embed can be
+ * previewed, edited, or sent without rebuilding it.
+ */
+export async function openEmbedPreview(
+  c: Pick<CommandContext, 'interaction' | 'ctx' | 't'>,
+  payload: EmbedBuilderPayload,
+): Promise<void> {
+  const pendingStore = new PendingStore(c.ctx.redis);
+  const pendingId = await pendingStore.put(payload, PENDING_TTL_SECONDS);
+  const ownerId = c.interaction.user.id;
+  await c.interaction.reply(
+    previewMessage(c, ownerId, pendingId, payload, c.interaction.user, c.interaction.guild),
+  );
 }
 
 const createOrEditModalHandler: ComponentHandler = {
@@ -278,6 +303,92 @@ const importButtonHandler: ComponentHandler = {
   },
 };
 
+const saveButtonHandler: ComponentHandler = {
+  action: 'embed-save',
+  kind: 'button',
+  ownerOnly: true,
+  async handler(c) {
+    const interaction = c.interaction as unknown as ButtonInteraction<'cached'>;
+    const [ownerId, pendingId] = c.args;
+
+    const pendingStore = new PendingStore(c.ctx.redis);
+    const payload = pendingId ? await pendingStore.peek<EmbedBuilderPayload>(pendingId) : null;
+    if (!payload) {
+      await interaction.reply({ content: c.t('embed.expired'), ephemeral: true });
+      return;
+    }
+
+    const modal = new ModalBuilder()
+      .setCustomId(buildCustomId('utility', 'embed-save-modal', ownerId as string, pendingId as string))
+      .setTitle('Save embed');
+
+    const nameInput = new TextInputBuilder()
+      .setCustomId('name')
+      .setLabel('Embed name (a-z, 0-9, - or _)')
+      .setStyle(TextInputStyle.Short)
+      .setRequired(true)
+      .setMaxLength(32);
+
+    modal.addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(nameInput));
+    await interaction.showModal(modal);
+  },
+};
+
+const saveModalHandler: ComponentHandler = {
+  action: 'embed-save-modal',
+  kind: 'modal',
+  ownerOnly: true,
+  async handler(c) {
+    const interaction = c.interaction as unknown as ModalSubmitInteraction<'cached'>;
+    const [, pendingId] = c.args;
+
+    const pendingStore = new PendingStore(c.ctx.redis);
+    const draft = pendingId ? await pendingStore.peek<EmbedBuilderPayload>(pendingId) : null;
+    if (!draft) {
+      await interaction.reply({ content: c.t('embed.expired'), ephemeral: true });
+      return;
+    }
+
+    try {
+      await validateImageUrl(draft.imageUrl);
+    } catch (err) {
+      const message = err instanceof EmbedPayloadError ? err.message : 'Could not save that embed.';
+      await interaction.reply({ embeds: [errorEmbed(message)], ephemeral: true });
+      return;
+    }
+
+    const rawName = interaction.fields.getTextInputValue('name');
+    const config = await c.ctx.getConfig<UtilityConfig>(c.guildId);
+    const res = upsertSavedEmbed(config.savedEmbeds ?? [], rawName, draft);
+
+    if (!res.ok) {
+      if (res.error === 'badName') {
+        await interaction.reply({ embeds: [errorEmbed(c.t('embed.badName'))], ephemeral: true });
+        return;
+      }
+      if (res.error === 'limit') {
+        await interaction.reply({
+          embeds: [errorEmbed(c.t('embed.limit', { max: SAVED_EMBED_MAX }))],
+          ephemeral: true,
+        });
+        return;
+      }
+      await interaction.reply({ embeds: [errorEmbed(c.t('embed.emptyPayload'))], ephemeral: true });
+      return;
+    }
+
+    await c.ctx.setConfig<UtilityConfig>(
+      c.guildId,
+      { savedEmbeds: res.next },
+      { id: c.interaction.user.id, source: 'bot' },
+    );
+    await interaction.reply({
+      embeds: [successEmbed(c.t(res.updated ? 'embed.updated' : 'embed.saved', { name: res.entry.name }))],
+      ephemeral: true,
+    });
+  },
+};
+
 const channelSelectHandler: ComponentHandler = {
   action: 'embed-channel',
   kind: 'select',
@@ -343,5 +454,7 @@ export const embedBuilderComponents: ComponentHandler[] = [
   importModalHandler,
   editButtonHandler,
   importButtonHandler,
+  saveButtonHandler,
+  saveModalHandler,
   channelSelectHandler,
 ];
