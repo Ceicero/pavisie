@@ -4572,6 +4572,38 @@
               "fullName": "/embed builder",
               "description": "Open the embed builder.",
               "options": []
+            },
+            {
+              "name": "list",
+              "fullName": "/embed list",
+              "description": "List saved embeds on this server.",
+              "options": []
+            },
+            {
+              "name": "load",
+              "fullName": "/embed load",
+              "description": "Load a saved embed to preview, edit, or send.",
+              "options": [
+                {
+                  "name": "name",
+                  "description": "Saved embed name",
+                  "required": true,
+                  "type": "String"
+                }
+              ]
+            },
+            {
+              "name": "delete",
+              "fullName": "/embed delete",
+              "description": "Delete a saved embed.",
+              "options": [
+                {
+                  "name": "name",
+                  "description": "Saved embed name",
+                  "required": true,
+                  "type": "String"
+                }
+              ]
             }
           ]
         },
