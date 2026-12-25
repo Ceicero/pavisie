@@ -27,6 +27,10 @@ degrades independently when its env vars are unset — the plugin itself never b
   pre-existing endpoints don't start erroring, but there is no longer a `github` provider to handle the result —
   `jobs/inbound.ts` logs "inbound event for a provider with no handleInbound" and drops it.
 
+Calls to these providers go through `providerFetch` (`http.ts`), which gives up after 10 seconds (30 for chat
+messages, EventSub creates and speech synthesis). Each poll job works through its connections one at a time, so a provider that stops answering would
+otherwise hold up its alerts for every server.
+
 ## Twitch chat bot, channel points and currency (runtime only; managed on the creator dashboard)
 
 Since creator-dashboard phase 4 (`docs/ARCHITECTURE.md` §19e) the Discord side of this plugin is **notifications

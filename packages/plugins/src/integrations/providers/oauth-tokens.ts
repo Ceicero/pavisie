@@ -1,6 +1,7 @@
 import type { IntegrationConnection, OAuthToken } from '@pavisie/database';
 import { decryptSecret, encryptSecret } from '@pavisie/core';
 import type { PluginContext } from '../../sdk';
+import { isTimeoutError, providerFetch } from '../http';
 
 /** Provider ids whose bot-side jobs need to refresh a user-authorized OAuth token at all (twitch/reddit poll
  * with an app-level client-credentials token instead, see `twitch.ts`/`reddit.ts`, so they aren't here).
@@ -56,7 +57,7 @@ async function refreshInstagramToken(ctx: PluginContext, token: OAuthToken): Pro
   const params = new URLSearchParams({ grant_type: 'ig_refresh_token', access_token: currentAccessToken });
 
   try {
-    const res = await fetch(`https://graph.instagram.com/refresh_access_token?${params.toString()}`);
+    const res = await providerFetch(`https://graph.instagram.com/refresh_access_token?${params.toString()}`);
     if (!res.ok) {
       ctx.logger.warn({ status: res.status, provider: 'instagram' }, 'integrations: token refresh failed');
       return null;
@@ -74,6 +75,7 @@ async function refreshInstagramToken(ctx: PluginContext, token: OAuthToken): Pro
 
     return json.access_token;
   } catch (err) {
+    if (isTimeoutError(err)) throw err;
     ctx.logger.warn({ err, provider: 'instagram' }, 'integrations: token refresh request threw');
     return null;
   }
@@ -82,7 +84,8 @@ async function refreshInstagramToken(ctx: PluginContext, token: OAuthToken): Pro
 /** Refreshes one `OAuthToken` row in place. `instagram` is special-cased to Meta's own re-issue-by-current-token
  * scheme (`refreshInstagramToken`); `google_calendar`/`microsoft_calendar` use the standard refresh_token grant
  * via `OAUTH_REFRESH_META`. Returns the new plaintext access token, or `null` if there's no refresh token to use
- * (or none needed, for instagram) or the refresh request failed. */
+ * (or none needed, for instagram) or the refresh request failed. A provider that didn't answer in time says nothing
+ * about the grant, so that throws its `TimeoutError` instead of reading as "reconnect needed". */
 export async function refreshOAuthToken(
   ctx: PluginContext,
   providerId: OAuthRefreshableProviderId,
@@ -113,7 +116,7 @@ export async function refreshOAuthToken(
   }
 
   try {
-    const res = await fetch(meta.tokenUrl, { method: 'POST', headers, body });
+    const res = await providerFetch(meta.tokenUrl, { method: 'POST', headers, body });
     if (!res.ok) {
       ctx.logger.warn({ status: res.status, provider: providerId }, 'integrations: token refresh failed');
       return null;
@@ -132,6 +135,7 @@ export async function refreshOAuthToken(
 
     return json.access_token;
   } catch (err) {
+    if (isTimeoutError(err)) throw err;
     ctx.logger.warn({ err, provider: providerId }, 'integrations: token refresh request threw');
     return null;
   }

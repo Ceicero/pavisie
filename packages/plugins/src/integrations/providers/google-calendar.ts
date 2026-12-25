@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { EMBED_LIMITS, truncate } from '@pavisie/core';
+import { providerFetch } from '../http';
 import { getValidAccessToken } from './oauth-tokens';
 import { claimAlertOnce, markConnectionError, markConnectionSynced, sendConnectionAlert } from './util';
 import type { IntegrationProviderDef } from './types';
@@ -74,7 +75,7 @@ export const googleCalendarProvider: IntegrationProviderDef = {
       orderBy: 'startTime',
     });
 
-    const res = await fetch(
+    const res = await providerFetch(
       `https://www.googleapis.com/calendar/v3/calendars/primary/events?${params.toString()}`,
       {
         headers: { Authorization: `Bearer ${accessToken}` },

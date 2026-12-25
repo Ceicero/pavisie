@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { formatSteamNewsEmbed, type SteamNewsItem } from '../formatters/steam';
+import { providerFetch } from '../http';
 import {
   claimAlertOnce,
   markConnectionError,
@@ -53,7 +54,7 @@ export const steamProvider: IntegrationProviderDef = {
       format: 'json',
       key: apiKey,
     });
-    const res = await fetch(`${API_BASE}/?${params.toString()}`);
+    const res = await providerFetch(`${API_BASE}/?${params.toString()}`);
     if (!res.ok) {
       await markConnectionError(ctx, connection.id, `Steam news request failed (${res.status}).`);
       return;
