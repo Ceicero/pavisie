@@ -17,6 +17,7 @@ import { randomUUID } from 'node:crypto';
 import { decryptSecret, redisKey } from '@pavisie/core';
 import type { TwitchChatChannel } from '@pavisie/database';
 import type { PluginContext } from '../../sdk';
+import { PROVIDER_WRITE_TIMEOUT_MS, providerFetch } from '../http';
 import { configSchema as aiConfigSchema, type AiConfig } from '../../ai/manifest';
 import { resolveApiKey } from '../../ai/resolve-key';
 
@@ -63,16 +64,20 @@ function isUnknownModelError(status: number, body: unknown): boolean {
 type SpeechResult = { ok: true; bytes: ArrayBuffer } | { ok: false; status: number; body: unknown };
 
 async function requestSpeech(params: { apiKey: string; model: string; text: string }): Promise<SpeechResult> {
-  const res = await fetch(OPENAI_SPEECH_URL, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', authorization: `Bearer ${params.apiKey}` },
-    body: JSON.stringify({
-      model: params.model,
-      voice: DEFAULT_VOICE,
-      input: params.text,
-      response_format: 'mp3',
-    }),
-  });
+  const res = await providerFetch(
+    OPENAI_SPEECH_URL,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${params.apiKey}` },
+      body: JSON.stringify({
+        model: params.model,
+        voice: DEFAULT_VOICE,
+        input: params.text,
+        response_format: 'mp3',
+      }),
+    },
+    PROVIDER_WRITE_TIMEOUT_MS,
+  );
   if (!res.ok) {
     const body: unknown = await res.json().catch(() => null);
     return { ok: false, status: res.status, body };

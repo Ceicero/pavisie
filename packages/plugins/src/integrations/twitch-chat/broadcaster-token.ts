@@ -18,6 +18,7 @@
 import type { TwitchBroadcasterToken, TwitchChatChannel } from '@pavisie/database';
 import { decryptSecret, encryptSecret, redisKey } from '@pavisie/core';
 import type { PluginContext } from '../../sdk';
+import { providerFetch } from '../http';
 
 const TOKEN_URL = 'https://id.twitch.tv/oauth2/token';
 
@@ -109,7 +110,7 @@ async function refreshBroadcasterToken(
       client_id: clientId,
       client_secret: clientSecret,
     });
-    res = await fetch(TOKEN_URL, {
+    res = await providerFetch(TOKEN_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
       body,

@@ -4,6 +4,7 @@
 import type { TwitchBotIdentity, TwitchChatChannel } from '@pavisie/database';
 import { decryptSecret, encryptSecret, redisKey } from '@pavisie/core';
 import type { PluginContext } from '../../sdk';
+import { PROVIDER_WRITE_TIMEOUT_MS, providerFetch } from '../http';
 import type { EngineHelixResult } from './engine';
 import {
   forceRefreshBroadcasterAccessToken,
@@ -147,7 +148,7 @@ async function refreshBotIdentity(ctx: PluginContext, identity: TwitchBotIdentit
       client_id: clientId,
       client_secret: clientSecret,
     });
-    res = await fetch(TOKEN_URL, {
+    res = await providerFetch(TOKEN_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
       body,
@@ -325,11 +326,15 @@ export async function sendChatMessage(
 
   try {
     const res = await fetchWithReauth(ctx, clientId, token, (headers) =>
-      fetch(`${HELIX_BASE}/chat/messages`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ broadcaster_id: broadcasterId, sender_id: token.botUserId, message: text }),
-      }),
+      providerFetch(
+        `${HELIX_BASE}/chat/messages`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ broadcaster_id: broadcasterId, sender_id: token.botUserId, message: text }),
+        },
+        PROVIDER_WRITE_TIMEOUT_MS,
+      ),
     );
     if (!res.ok) {
       ctx.logger.warn({ status: res.status }, 'integrations/twitch-chat: send chat message failed');
@@ -381,16 +386,20 @@ export async function createChatSubscription(
 
   try {
     const res = await fetchWithReauth(ctx, clientId, token, (headers) =>
-      fetch(`${HELIX_BASE}/eventsub/subscriptions`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          type: 'channel.chat.message',
-          version: '1',
-          condition: { broadcaster_user_id: broadcasterUserId, user_id: token.botUserId },
-          transport: { method: 'websocket', session_id: sessionId },
-        }),
-      }),
+      providerFetch(
+        `${HELIX_BASE}/eventsub/subscriptions`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            type: 'channel.chat.message',
+            version: '1',
+            condition: { broadcaster_user_id: broadcasterUserId, user_id: token.botUserId },
+            transport: { method: 'websocket', session_id: sessionId },
+          }),
+        },
+        PROVIDER_WRITE_TIMEOUT_MS,
+      ),
     );
     if (!res.ok) {
       let detail = `status ${res.status}`;
@@ -436,16 +445,20 @@ export async function createRewardRedemptionSubscription(
 
   try {
     const res = await fetchWithBroadcasterReauth(ctx, clientId, channel, token, (headers) =>
-      fetch(`${HELIX_BASE}/eventsub/subscriptions`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          type: 'channel.channel_points_custom_reward_redemption.add',
-          version: '1',
-          condition: { broadcaster_user_id: channel.broadcasterUserId },
-          transport: { method: 'websocket', session_id: sessionId },
-        }),
-      }),
+      providerFetch(
+        `${HELIX_BASE}/eventsub/subscriptions`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            type: 'channel.channel_points_custom_reward_redemption.add',
+            version: '1',
+            condition: { broadcaster_user_id: channel.broadcasterUserId },
+            transport: { method: 'websocket', session_id: sessionId },
+          }),
+        },
+        PROVIDER_WRITE_TIMEOUT_MS,
+      ),
     );
     if (!res.ok) {
       let detail = `status ${res.status}`;
@@ -479,7 +492,7 @@ export async function getUserByLogin(ctx: PluginContext, login: string): Promise
 
   try {
     const res = await fetchWithReauth(ctx, clientId, token, (headers) =>
-      fetch(`${HELIX_BASE}/users?login=${encodeURIComponent(login)}`, { headers }),
+      providerFetch(`${HELIX_BASE}/users?login=${encodeURIComponent(login)}`, { headers }),
     );
     if (!res.ok) return { ok: false };
     const json = (await res.json()) as HelixUsersResponse;
@@ -502,7 +515,7 @@ export async function deleteEventSubSubscription(ctx: PluginContext, subscriptio
 
   try {
     const res = await fetchWithReauth(ctx, clientId, token, (headers) =>
-      fetch(`${HELIX_BASE}/eventsub/subscriptions?id=${encodeURIComponent(subscriptionId)}`, {
+      providerFetch(`${HELIX_BASE}/eventsub/subscriptions?id=${encodeURIComponent(subscriptionId)}`, {
         method: 'DELETE',
         headers,
       }),
@@ -526,7 +539,7 @@ export async function getStream(ctx: PluginContext, broadcasterId: string): Prom
 
   try {
     const res = await fetchWithReauth(ctx, clientId, token, (headers) =>
-      fetch(`${HELIX_BASE}/streams?user_id=${encodeURIComponent(broadcasterId)}`, { headers }),
+      providerFetch(`${HELIX_BASE}/streams?user_id=${encodeURIComponent(broadcasterId)}`, { headers }),
     );
     if (!res.ok) return { ok: false };
     const json = (await res.json()) as HelixStreamsResponse;
@@ -549,7 +562,7 @@ export async function getChannelInfo(ctx: PluginContext, broadcasterId: string):
 
   try {
     const res = await fetchWithReauth(ctx, clientId, token, (headers) =>
-      fetch(`${HELIX_BASE}/channels?broadcaster_id=${encodeURIComponent(broadcasterId)}`, { headers }),
+      providerFetch(`${HELIX_BASE}/channels?broadcaster_id=${encodeURIComponent(broadcasterId)}`, { headers }),
     );
     if (!res.ok) return { ok: false };
     const json = (await res.json()) as HelixChannelsResponse;
