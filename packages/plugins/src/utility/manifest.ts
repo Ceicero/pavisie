@@ -1,6 +1,7 @@
 import { PermissionFlagsBits } from 'discord.js';
 import { z } from 'zod';
 import { defineManifest } from '../sdk';
+import { savedEmbedsSchema } from './saved-embeds';
 
 export const configSchema = z.object({
   /** Whether `/utility afk` and the mention-reply behaviour are active in a guild. */
@@ -11,6 +12,8 @@ export const configSchema = z.object({
   weatherUnits: z.enum(['metric', 'imperial']).default('metric'),
   /** When true, `/embed builder` requires at least `helper` staff level in addition to the Manage Messages permission. */
   embedBuilderStaffOnly: z.boolean().default(true),
+  /** Named embed drafts saved from `/embed builder`, reused with `/embed load`. */
+  savedEmbeds: savedEmbedsSchema,
 });
 
 export type UtilityConfig = z.infer<typeof configSchema>;
@@ -67,6 +70,6 @@ export const manifest = defineManifest({
     '`/utility afk` stores only the optional AFK message you provide and the time you went AFK (`AfkStatus`); it is cleared automatically the next time you send a message.',
     '`/utility timezone set` stores an IANA timezone string on your cross-guild `UserProfile`, used only to render `/utility timestamp` output in your local time.',
     '`/utility translate` and `/utility weather` send only the text/location you provide to the configured third-party adapter (DeepL, LibreTranslate, Open-Meteo, or OpenWeatherMap) — never full message history — and only when an operator has configured a provider.',
-    'The embed builder does not store anything; the preview lives only in the ephemeral interaction and (briefly) in Redis while you edit it.',
+    'Embed builder previews live briefly in Redis while you edit them; embeds you explicitly save are stored in guild plugin config until deleted.',
   ],
 });

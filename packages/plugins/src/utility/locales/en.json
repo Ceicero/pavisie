@@ -17,7 +17,15 @@
     "channelGone": "That channel was deleted. Pick another channel.",
     "sendFailed": "I couldn't send the embed to {channel}. Please try again in a moment.",
     "sent": "Sent to {channel}.",
-    "variables": "You can use {user}, {user.tag}, {user.id}, {server}, {memberCount}, and {mention} in the title, description, and footer."
+    "variables": "You can use {user}, {user.tag}, {user.id}, {server}, {memberCount}, and {mention} in the title, description, and footer.",
+    "badName": "Embed names are 1-32 characters: lowercase letters, numbers, \"-\" or \"_\" (must start with a letter or number).",
+    "limit": "This server has reached its limit of {max} saved embeds. Delete one before saving another.",
+    "saved": "Saved embed `{name}`. Reuse it anytime with `/embed load {name}`.",
+    "updated": "Updated saved embed `{name}`.",
+    "notFound": "No saved embed named `{name}` exists here.",
+    "deleted": "Deleted saved embed `{name}`.",
+    "listTitle": "Saved embeds ({count})",
+    "listEmpty": "No saved embeds yet. Build one with `/embed builder` and click Save."
   },
   "afk": {
     "disabled": "AFK status is disabled in this server.",
