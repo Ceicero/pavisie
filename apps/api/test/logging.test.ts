@@ -1,30 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { buildTestApp, loginAs, seedUserGuilds } from './helpers/build-test-app';
+import { pluginConfigFake } from './helpers/plugin-config-fake';
 
 const GUILD_ID = '666666666666666666';
 const USER_ID = '777777777777777777';
 
 /** Minimal stateful `PluginConfig` fake — the default Prisma stub always returns defaults, which can't exercise a PUT-then-GET round trip through `GuildConfigStore`. */
 function pluginConfigOverrides() {
-  const store = new Map<string, Record<string, unknown>>();
-  const keyOf = (args: { where: { guildId_pluginId: { guildId: string; pluginId: string } } }) =>
-    `${args.where.guildId_pluginId.guildId}:${args.where.guildId_pluginId.pluginId}`;
-
   return {
-    pluginConfig: {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- test fake, args shape mirrors Prisma's generated types
-      findUnique: async (args: any) => {
-        const key = keyOf(args);
-        return store.has(key) ? { config: store.get(key) } : null;
-      },
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- test fake
-      upsert: async (args: any) => {
-        const key = keyOf(args);
-        const config = store.has(key) ? args.update.config : args.create.config;
-        store.set(key, config);
-        return { config };
-      },
-    },
+    pluginConfig: pluginConfigFake(),
   };
 }
 

@@ -1,6 +1,7 @@
 import RedisMock from 'ioredis-mock';
 import { z } from 'zod';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { PlatformEvents } from '@pavisie/core';
 import { GuildConfigStore, PluginRegistry, defineManifest, definePlugin } from '../src/sdk';
 import { createPrismaStub } from '../src/sdk/testing';
 
@@ -70,7 +71,12 @@ describe('GuildConfigStore', () => {
         findUnique: async () => (stored ? { config: stored } : null),
         upsert: async (...args: unknown[]) => {
           const { create } = args[0] as { create: { config: Record<string, unknown> } };
-          stored = create.config;
+          stored ??= create.config;
+          return { config: stored };
+        },
+        update: async (...args: unknown[]) => {
+          const { data } = args[0] as { data: { config: Record<string, unknown> } };
+          stored = data.config;
           return { config: stored };
         },
       },
@@ -154,7 +160,9 @@ describe('GuildConfigStore', () => {
 
     await expect(
       store.setConfig('g1', 'moderation', { notAField: true }, { id: 'u1', source: 'bot' }),
-    ).rejects.toThrow(/Unknown config field\(s\): "notAField".*Valid fields for plugin "moderation": enabled, threshold/);
+    ).rejects.toThrow(
+      /Unknown config field\(s\): "notAField".*Valid fields for plugin "moderation": enabled, threshold/,
+    );
     // Rejected before touching prisma at all — this backstop protects every caller (dashboard routes and bot
     // commands alike), not just the ones that already validate keys themselves.
     expect(calls).toHaveLength(0);
@@ -171,5 +179,94 @@ describe('GuildConfigStore', () => {
     expect(
       calls.some((c) => c.model === 'guildConfig' && (c.method === 'create' || c.method === 'upsert')),
     ).toBe(false);
+  });
+});
+
+describe('GuildConfigStore writes', () => {
+  const actor = { id: 'u1', source: 'dashboard' as const };
+  const writes: [string, (store: GuildConfigStore) => Promise<unknown>][] = [
+    ['setConfig', (store) => store.setConfig('g1', 'moderation', { threshold: 10 }, actor)],
+    ['setEnabled', (store) => store.setEnabled('g1', 'moderation', false, actor)],
+    ['updateGuildConfig', (store) => store.updateGuildConfig('g1', { locale: 'fr' }, actor)],
+  ];
+
+  function setUp(auditCreate: () => Promise<unknown> = async () => ({})) {
+    const redis = new RedisMock();
+    const del = vi.spyOn(redis, 'del');
+    const events = new PlatformEvents();
+    const emit = vi.spyOn(events, 'emit');
+    const { prisma, calls } = createPrismaStub({
+      pluginConfig: { upsert: async () => ({ config: { threshold: 7 } }) },
+      guildConfig: {
+        findUnique: async () => ({ guildId: 'g1', locale: 'de' }),
+        upsert: async () => ({ guildId: 'g1', locale: 'fr' }),
+      },
+      auditLog: { create: auditCreate },
+    });
+    return {
+      store: new GuildConfigStore(prisma, redis, buildModerationRegistry(), events),
+      calls,
+      del,
+      emit,
+    };
+  }
+
+  it.each(writes)('%s writes the change and its audit entry in one transaction', async (_name, write) => {
+    const { store, calls } = setUp();
+    await write(store);
+
+    expect(calls.some((c) => c.model === 'auditLog')).toBe(true);
+    expect(calls.filter((c) => !c.inTransaction)).toEqual([]);
+  });
+
+  it.each(writes)(
+    '%s rejects without announcing a change when the audit write fails',
+    async (_name, write) => {
+      const { store, del, emit } = setUp(async () => {
+        throw new Error('audit down');
+      });
+
+      await expect(write(store)).rejects.toThrow('audit down');
+      expect(del).not.toHaveBeenCalled();
+      expect(emit).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(writes)('%s says the change was saved when the cache cannot be cleared', async (_name, write) => {
+    const { store, del, emit } = setUp();
+    del.mockRejectedValueOnce(new Error('redis down'));
+
+    await expect(write(store)).rejects.toMatchObject({
+      status: 503,
+      expose: true,
+      message: 'Your change was saved, but it may take up to 5 minutes to take effect.',
+    });
+    expect(emit).toHaveBeenCalledTimes(1);
+  });
+
+  it('setConfig merges over the row it locked, not over an earlier read', async () => {
+    const { store, calls } = setUp();
+    await store.setConfig('g1', 'moderation', { enabled: false }, actor);
+
+    const methods = calls.filter((c) => c.model === 'pluginConfig').map((c) => c.method);
+    expect(methods).toEqual(['upsert', 'update']);
+    const update = calls.find((c) => c.model === 'pluginConfig' && c.method === 'update');
+    expect(update?.args[0]).toMatchObject({ data: { config: { threshold: 7, enabled: false } } });
+  });
+
+  it('updateGuildConfig audits the database row as `before`, even when the cache is out of date', async () => {
+    const redis = new RedisMock();
+    await redis.set('pavisie:guildcfg:g1', JSON.stringify({ guildId: 'g1', locale: 'stale' }));
+    const { prisma, calls } = createPrismaStub({
+      guildConfig: {
+        findUnique: async () => ({ guildId: 'g1', locale: 'de' }),
+        upsert: async () => ({ guildId: 'g1', locale: 'fr' }),
+      },
+    });
+    const store = new GuildConfigStore(prisma, redis, buildModerationRegistry());
+
+    await store.updateGuildConfig('g1', { locale: 'fr' }, actor);
+    const audit = calls.find((c) => c.model === 'auditLog');
+    expect(audit?.args[0]).toMatchObject({ data: { before: { locale: 'de' }, after: { locale: 'fr' } } });
   });
 });

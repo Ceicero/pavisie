@@ -1,6 +1,6 @@
 import type Redis from 'ioredis';
 import { z } from 'zod';
-import { AuditAction, redisKey, ValidationError, type PlatformEvents } from '@pavisie/core';
+import { AppError, AuditAction, redisKey, ValidationError, type PlatformEvents } from '@pavisie/core';
 import {
   writeAudit,
   redactForAudit,
@@ -194,8 +194,9 @@ export class GuildConfigStore {
 
   /**
    * Shallow-merges `patch` over the currently stored raw config, validates the result against the plugin's
-   * `configSchema`, persists it, invalidates the cache, writes an audit entry (before/after redacted), and
-   * emits `guild.configChanged` if an event bus was provided.
+   * `configSchema`, and persists it together with its audit entry (before/after redacted) in one transaction.
+   * Concurrent patches to the same plugin config run one after another, so neither drops the other's top-level fields.
+   * Then invalidates the cache and emits `guild.configChanged` if an event bus was provided.
    */
   async setConfig<T = unknown>(
     guildId: string,
@@ -209,36 +210,38 @@ export class GuildConfigStore {
     assertKnownConfigKeys(pluginId, plugin.manifest.configSchema, patch as Record<string, unknown>);
     const defaults = plugin.manifest.defaultConfig as Record<string, unknown>;
 
-    const existingRow = await this.prisma.pluginConfig.findUnique({
-      where: { guildId_pluginId: { guildId, pluginId } },
-    });
-    const beforeRaw = (existingRow?.config as Record<string, unknown> | undefined) ?? {};
-    const beforeEffective = plugin.manifest.configSchema.parse({ ...defaults, ...beforeRaw });
+    const where = { guildId_pluginId: { guildId, pluginId } };
+    const afterEffective = await this.prisma.$transaction(async (tx) => {
+      // Upserting before reading takes the row lock even when there is no row yet, so a concurrent save waits
+      // here and then merges over this one's result. A patch that fails validation below rolls this back.
+      const locked = await tx.pluginConfig.upsert({
+        where,
+        create: { guildId, pluginId, config: {}, version: 1 },
+        update: { version: { increment: 1 } },
+      });
+      const beforeRaw = (locked.config as Record<string, unknown> | null) ?? {};
+      const beforeEffective = plugin.manifest.configSchema.parse({ ...defaults, ...beforeRaw });
 
-    const mergedRaw = { ...beforeRaw, ...(patch as Record<string, unknown>) };
-    const afterEffective = plugin.manifest.configSchema.parse({ ...defaults, ...mergedRaw }) as T;
+      const mergedRaw = { ...beforeRaw, ...(patch as Record<string, unknown>) };
+      const after = plugin.manifest.configSchema.parse({ ...defaults, ...mergedRaw }) as T;
 
-    await this.prisma.pluginConfig.upsert({
-      where: { guildId_pluginId: { guildId, pluginId } },
-      create: { guildId, pluginId, config: mergedRaw as Prisma.InputJsonValue, version: 1 },
-      update: { config: mergedRaw as Prisma.InputJsonValue, version: { increment: 1 } },
-    });
-
-    await this.invalidate(guildId, pluginId);
-
-    await writeAudit(this.prisma, {
-      guildId,
-      actorId: actor.id,
-      actorType: actorTypeFor(actor),
-      action: AuditAction.PluginConfigUpdate,
-      targetType: 'plugin_config',
-      targetId: pluginId,
-      before: redactForAudit(beforeEffective),
-      after: redactForAudit(afterEffective),
-      source: actor.source,
+      await tx.pluginConfig.update({ where, data: { config: mergedRaw as Prisma.InputJsonValue } });
+      await writeAudit(tx, {
+        guildId,
+        actorId: actor.id,
+        actorType: actorTypeFor(actor),
+        action: AuditAction.PluginConfigUpdate,
+        targetType: 'plugin_config',
+        targetId: pluginId,
+        before: redactForAudit(beforeEffective),
+        after: redactForAudit(after),
+        source: actor.source,
+      });
+      return after;
     });
 
     this.events?.emit('guild.configChanged', { guildId, pluginId, actorId: actor.id, source: actor.source });
+    await this.invalidateAfterSave(this.invalidate(guildId, pluginId));
 
     return afterEffective;
   }
@@ -261,29 +264,28 @@ export class GuildConfigStore {
     return enabled;
   }
 
-  /** Sets a plugin's enablement for a guild; refuses always-enabled plugins. Writes `PluginState`, audit, and emits `plugin.enabled`/`plugin.disabled`. */
+  /** Sets a plugin's enablement for a guild; refuses always-enabled plugins. Writes `PluginState` and its audit entry in one transaction, and emits `plugin.enabled`/`plugin.disabled`. */
   async setEnabled(guildId: string, pluginId: PluginId, enabled: boolean, actor: ConfigActor): Promise<void> {
     const plugin = this.requirePlugin(pluginId);
     if (plugin.manifest.alwaysEnabled) {
       throw new Error(`Plugin "${pluginId}" is always enabled and cannot be disabled.`);
     }
 
-    await this.prisma.pluginState.upsert({
-      where: { guildId_pluginId: { guildId, pluginId } },
-      create: { guildId, pluginId, enabled, updatedBy: actor.id },
-      update: { enabled, updatedBy: actor.id },
-    });
-
-    await this.invalidate(guildId, pluginId);
-
-    await writeAudit(this.prisma, {
-      guildId,
-      actorId: actor.id,
-      actorType: actorTypeFor(actor),
-      action: enabled ? AuditAction.PluginEnable : AuditAction.PluginDisable,
-      targetType: 'plugin',
-      targetId: pluginId,
-      source: actor.source,
+    await this.prisma.$transaction(async (tx) => {
+      await tx.pluginState.upsert({
+        where: { guildId_pluginId: { guildId, pluginId } },
+        create: { guildId, pluginId, enabled, updatedBy: actor.id },
+        update: { enabled, updatedBy: actor.id },
+      });
+      await writeAudit(tx, {
+        guildId,
+        actorId: actor.id,
+        actorType: actorTypeFor(actor),
+        action: enabled ? AuditAction.PluginEnable : AuditAction.PluginDisable,
+        targetType: 'plugin',
+        targetId: pluginId,
+        source: actor.source,
+      });
     });
 
     this.events?.emit(enabled ? 'plugin.enabled' : 'plugin.disabled', {
@@ -291,6 +293,24 @@ export class GuildConfigStore {
       pluginId,
       actorId: actor.id,
     });
+    await this.invalidateAfterSave(this.invalidate(guildId, pluginId));
+  }
+
+  /**
+   * Waits for a cache invalidation that follows a committed write. If Redis rejects it, the caller is told the
+   * change is saved rather than getting a generic failure: until the cached copy expires, readers can still see
+   * the old value.
+   */
+  private async invalidateAfterSave(invalidation: Promise<unknown>): Promise<void> {
+    try {
+      await invalidation;
+    } catch {
+      throw new AppError(
+        'config_cache_stale',
+        `Your change was saved, but it may take up to ${CACHE_TTL_SECONDS / 60} minutes to take effect.`,
+        { status: 503, expose: true },
+      );
+    }
   }
 
   /** Deletes cached entries for one plugin in a guild, or (when `pluginId` is omitted) every plugin + the core guild config cache. */
@@ -324,14 +344,12 @@ export class GuildConfigStore {
     return data;
   }
 
-  /** Upserts `GuildConfig` with `patch`, invalidates the cache, and writes an audit entry. */
+  /** Upserts `GuildConfig` with `patch` and writes its audit entry in one transaction, then invalidates the cache. */
   async updateGuildConfig(
     guildId: string,
     patch: GuildConfigPatch,
     actor: ConfigActor,
   ): Promise<GuildConfigData> {
-    const before = await this.getGuildConfig(guildId);
-
     const scalarData: Prisma.GuildConfigUncheckedUpdateInput = {};
     if (patch.locale !== undefined) scalarData.locale = patch.locale;
     if (patch.timezone !== undefined) scalarData.timezone = patch.timezone;
@@ -350,27 +368,29 @@ export class GuildConfigStore {
       scalarData.setupCompletedAt = patch.setupCompletedAt ? new Date(patch.setupCompletedAt) : null;
     }
 
-    const row = await this.prisma.guildConfig.upsert({
-      where: { guildId },
-      // scalarData only ever holds plain scalar values (never the wrapped `{ set: ... }` operation form), so it
-      // structurally satisfies the unchecked create input too; its declared type is just the (wider) update-input shape.
-      create: { guildId, ...scalarData } as Prisma.GuildConfigUncheckedCreateInput,
-      update: scalarData,
-    });
-
-    await this.redis.del(this.guildConfigCacheKey(guildId));
-    const after = toGuildConfigData(guildId, row);
-
-    await writeAudit(this.prisma, {
-      guildId,
-      actorId: actor.id,
-      actorType: actorTypeFor(actor),
-      action: AuditAction.ConfigUpdate,
-      targetType: 'guild_config',
-      targetId: guildId,
-      before: redactForAudit(before),
-      after: redactForAudit(after),
-      source: actor.source,
+    const after = await this.prisma.$transaction(async (tx) => {
+      // Read from the database, not the cache, so the audit entry's `before` can't be minutes old.
+      const before = toGuildConfigData(guildId, await tx.guildConfig.findUnique({ where: { guildId } }));
+      const row = await tx.guildConfig.upsert({
+        where: { guildId },
+        // scalarData only ever holds plain scalar values (never the wrapped `{ set: ... }` operation form), so it
+        // structurally satisfies the unchecked create input too; its declared type is just the (wider) update-input shape.
+        create: { guildId, ...scalarData } as Prisma.GuildConfigUncheckedCreateInput,
+        update: scalarData,
+      });
+      const updated = toGuildConfigData(guildId, row);
+      await writeAudit(tx, {
+        guildId,
+        actorId: actor.id,
+        actorType: actorTypeFor(actor),
+        action: AuditAction.ConfigUpdate,
+        targetType: 'guild_config',
+        targetId: guildId,
+        before: redactForAudit(before),
+        after: redactForAudit(updated),
+        source: actor.source,
+      });
+      return updated;
     });
 
     // 'admin' owns core GuildConfig; there's no plugin-specific pluginId for this change.
@@ -380,6 +400,7 @@ export class GuildConfigStore {
       actorId: actor.id,
       source: actor.source,
     });
+    await this.invalidateAfterSave(this.redis.del(this.guildConfigCacheKey(guildId)));
 
     return after;
   }
