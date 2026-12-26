@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { inTurn, MAX_TURN_WAIT_MS } from '../src/turns';
+import { inTurn, MAX_STALL_MS } from '../src/turns';
 
 afterEach(() => vi.useRealTimers());
 
@@ -22,21 +22,38 @@ describe('inTurn', () => {
   });
 
   it('does not make different keys wait for each other', async () => {
-    const stalled = inTurn('guild-1', () => new Promise<never>(() => {}));
-    void stalled;
+    vi.useFakeTimers(); // so guild-2 can't get through by waiting out the stall limit
+    void inTurn('guild-1', () => new Promise<never>(() => {}));
     await expect(inTurn('guild-2', async () => 'done')).resolves.toBe('done');
   });
 
-  it('stops waiting for a stalled call after the limit, however many are queued', async () => {
+  it('stops waiting once the queue has stalled for the limit, however many are queued', async () => {
     vi.useFakeTimers();
     void inTurn('stalled', () => new Promise<never>(() => {}));
     const ran: string[] = [];
     const waiting = ['b', 'c'].map((name) => inTurn('stalled', async () => void ran.push(name)));
 
-    await vi.advanceTimersByTimeAsync(MAX_TURN_WAIT_MS - 1);
+    await vi.advanceTimersByTimeAsync(MAX_STALL_MS - 1);
     expect(ran).toEqual([]);
     await vi.advanceTimersByTimeAsync(1);
     await Promise.all(waiting);
     expect(ran.sort()).toEqual(['b', 'c']);
+  });
+
+  it('keeps the order of a queue that is slow but moving, even past the stall limit', async () => {
+    vi.useFakeTimers();
+    let running = 0;
+    let mostAtOnce = 0;
+    const calls = Array.from({ length: 10 }, () =>
+      inTurn('slow', async () => {
+        mostAtOnce = Math.max(mostAtOnce, ++running);
+        await new Promise((resolve) => setTimeout(resolve, MAX_STALL_MS - 1_000));
+        running--;
+      }),
+    );
+
+    await vi.advanceTimersByTimeAsync(MAX_STALL_MS * 10);
+    await Promise.all(calls);
+    expect(mostAtOnce).toBe(1);
   });
 });

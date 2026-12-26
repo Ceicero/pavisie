@@ -26,8 +26,6 @@ export async function createTestDatabase(): Promise<TestDatabase> {
   url.pathname = `/${name}`;
 
   const server = new PrismaClient({ datasourceUrl: testDatabaseUrl });
-  await server.$executeRawUnsafe(`CREATE DATABASE "${name}" TEMPLATE template0`);
-
   const prisma = new PrismaClient({ datasourceUrl: url.toString() });
   const drop = async () => {
     await prisma.$disconnect();
@@ -36,10 +34,12 @@ export async function createTestDatabase(): Promise<TestDatabase> {
   };
 
   try {
+    await server.$executeRawUnsafe(`CREATE DATABASE "${name}" TEMPLATE template0`);
     const prismaCli = createRequire(import.meta.url).resolve('prisma/build/index.js');
     await promisify(execFile)(process.execPath, [prismaCli, 'migrate', 'deploy'], {
       cwd: fileURLToPath(new URL('..', import.meta.url)),
       env: { ...process.env, DATABASE_URL: url.toString() },
+      timeout: 45_000, // under the tests' 60s hook limit, so a hung migration is still cleaned up
     });
   } catch (err) {
     await drop();

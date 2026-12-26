@@ -96,7 +96,7 @@ const CASE_NUMBER_MAX_ATTEMPTS = 3;
  * Calls for the same guild run one at a time within this process. Otherwise a burst (a
  * raid, a mass ban) all reads the same number, one wins each round, and most of the rest
  * run out of attempts and lose their case. The retry covers other processes, e.g. the old
- * and new bot overlapping during a deploy.
+ * and new bot overlapping during a deploy, and a queue that `inTurn` gave up on as stalled.
  */
 export function withNextCaseNumber<T>(
   prisma: PrismaClient,
