@@ -90,8 +90,9 @@ From `/dashboard/[guildId]/privacy`, a server administrator can:
 - **Delete** the server's data (`POST /guilds/:guildId/data/delete`) — requires typing a confirmation
   phrase, then queues a deletion job. Because every tenant table cascades from `Guild`, this
   removes that server's data, not just marks it hidden. **Request deletion before removing the bot:**
-  removing it only marks the server as left. The stored data stays, the scheduled retention job skips
-  that server, and the dashboard's Privacy page can't be used for it until the bot is added back.
+  removing it only marks the server as left. The stored data stays (apart from automod events, which
+  still expire), the scheduled retention job skips that server, and the dashboard's Privacy page can't be
+  used for it until the bot is added back.
 - View the status of past export/delete requests (`GET /guilds/:guildId/data/requests`,
   `DataRequest` model). If the dashboard reports that a request could not be queued, it is listed as
   failed and never runs; submit it again.
