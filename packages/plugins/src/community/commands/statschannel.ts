@@ -8,6 +8,7 @@ import {
   type Guild,
   type GuildBasedChannel,
 } from 'discord.js';
+import { AppError } from '@pavisie/core';
 import {
   channelMention,
   errorEmbed,
@@ -147,14 +148,28 @@ function humansNote(c: CommandContext): string {
   return c.ctx.intentsEnabled.guildMembers ? '' : `\n${c.t('statschannel.humansNote')}`;
 }
 
-async function saveConfig(c: CommandContext, patch: Partial<CommunityConfig>): Promise<boolean> {
+function isConfigCacheStale(err: unknown): err is AppError {
+  return err instanceof AppError && err.code === 'config_cache_stale';
+}
+
+async function saveConfig(
+  c: CommandContext,
+  patch: Partial<CommunityConfig>,
+): Promise<{ ok: true; staleNote: string } | { ok: false }> {
   try {
     await c.ctx.setConfig<CommunityConfig>(c.guildId, patch, { id: c.interaction.user.id, source: 'bot' });
-    return true;
+    return { ok: true, staleNote: '' };
   } catch (err) {
+    if (isConfigCacheStale(err)) {
+      c.ctx.logger.warn(
+        { err, guildId: c.guildId },
+        'community: stats channel config saved, but cache invalidation failed',
+      );
+      return { ok: true, staleNote: err.message ? `\n${err.message}` : '' };
+    }
     c.ctx.logger.warn({ err, guildId: c.guildId }, 'community: failed to save stats channel config');
     await c.interaction.reply({ embeds: [errorEmbed(c.t('statschannel.configFailed'))], ephemeral: true });
-    return false;
+    return { ok: false };
   }
 }
 
@@ -208,6 +223,7 @@ async function handleCreate(c: CommandContext): Promise<void> {
     return;
   }
 
+  let staleNote = '';
   try {
     await ctx.setConfig<CommunityConfig>(
       guildId,
@@ -215,17 +231,24 @@ async function handleCreate(c: CommandContext): Promise<void> {
       { id: interaction.user.id, source: 'bot' },
     );
   } catch (err) {
-    if (typeof created.delete === 'function') {
-      await created.delete('Rolling back a stats channel that was not saved').catch(() => undefined);
+    if (isConfigCacheStale(err)) {
+      ctx.logger.warn({ err, guildId }, 'community: stats channel saved, but cache invalidation failed');
+      staleNote = err.message ? `\n${err.message}` : '';
+    } else {
+      if (typeof created.delete === 'function') {
+        await created.delete('Rolling back a stats channel that was not saved').catch(() => undefined);
+      }
+      ctx.logger.warn({ err, guildId }, 'community: failed to save a new stats channel');
+      await interaction.reply({ embeds: [errorEmbed(t('statschannel.saveFailed'))], ephemeral: true });
+      return;
     }
-    ctx.logger.warn({ err, guildId }, 'community: failed to save a new stats channel');
-    await interaction.reply({ embeds: [errorEmbed(t('statschannel.saveFailed'))], ephemeral: true });
-    return;
   }
 
   await interaction.reply({
     embeds: [
-      successEmbed(t('statschannel.created', { channel: channelMention(created.id) }) + humansNote(c)),
+      successEmbed(
+        t('statschannel.created', { channel: channelMention(created.id) }) + humansNote(c) + staleNote,
+      ),
     ],
     ephemeral: true,
   });
@@ -269,7 +292,7 @@ async function handleAdd(c: CommandContext): Promise<void> {
   const saved = await saveConfig(c, {
     statsChannels: [...cfg.statsChannels, { channelId: channel.id, template }],
   });
-  if (!saved) return;
+  if (!saved.ok) return;
 
   const counts = await currentCounts(c, interaction.guild);
   await interaction.reply({
@@ -278,7 +301,9 @@ async function handleAdd(c: CommandContext): Promise<void> {
         t('statschannel.added', {
           channel: channelMention(channel.id),
           name: renderStatsName(template, counts),
-        }) + humansNote(c),
+        }) +
+          humansNote(c) +
+          saved.staleNote,
       ),
     ],
     ephemeral: true,
@@ -299,9 +324,11 @@ async function handleRemove(c: CommandContext): Promise<void> {
   const saved = await saveConfig(c, {
     statsChannels: cfg.statsChannels.filter((entry) => entry.channelId !== channel.id),
   });
-  if (!saved) return;
+  if (!saved.ok) return;
   await interaction.reply({
-    embeds: [successEmbed(t('statschannel.removed', { channel: channelMention(channel.id) }))],
+    embeds: [
+      successEmbed(t('statschannel.removed', { channel: channelMention(channel.id) }) + saved.staleNote),
+    ],
     ephemeral: true,
   });
 }
@@ -398,9 +425,9 @@ async function handleInterval(c: CommandContext): Promise<void> {
   const { interaction, t } = c;
   const minutes = interaction.options.getInteger('minutes', true);
   const saved = await saveConfig(c, { statsRefreshMinutes: minutes });
-  if (!saved) return;
+  if (!saved.ok) return;
   await interaction.reply({
-    embeds: [successEmbed(t('statschannel.intervalSet', { minutes }))],
+    embeds: [successEmbed(t('statschannel.intervalSet', { minutes }) + saved.staleNote)],
     ephemeral: true,
   });
 }
