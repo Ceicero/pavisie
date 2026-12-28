@@ -1,10 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ChatInputCommandInteraction, EmbedBuilder } from 'discord.js';
+import { AppError } from '@pavisie/core';
 import { createTestContext } from '../../sdk/testing';
 import type { CommandContext } from '../../sdk';
 import { command as statsChannelCommand } from '../commands/statschannel';
 import { configSchema } from '../manifest';
 import en from '../locales/en.json';
+
+const STALE_CACHE_MESSAGE = 'Your change was saved, but it may take up to 5 minutes to take effect.';
+
+function staleCacheError(): AppError {
+  return new AppError('config_cache_stale', STALE_CACHE_MESSAGE, { status: 503, expose: true });
+}
 
 /** Looks a dotted key up in the plugin's real `en.json` with `{var}` interpolation (same stand-in as ai/__tests__/mod-assist.test.ts). */
 function realT(key: string, vars?: Record<string, string | number>): string {
@@ -32,24 +39,31 @@ interface FakeOptions {
   template?: string;
   channelId?: string;
   kind?: string | null;
+  minutes?: number;
+  setConfigError?: unknown;
 }
 
 function buildCommandContext(opts: FakeOptions, statsChannels: { channelId: string; template: string }[]) {
   const replies: { embeds?: EmbedBuilder[]; ephemeral?: boolean }[] = [];
   const createdChannels: unknown[] = [];
   const setConfigCalls: unknown[] = [];
+  const deleted = vi.fn(async () => undefined);
+  const targetChannel = opts.channelId ? { id: opts.channelId } : null;
 
   const guild = {
     id: 'guild-1',
     memberCount: 10,
-    members: { cache: { filter: () => ({ size: 1 }), size: 10 } },
+    members: { cache: { filter: () => ({ size: 1 }), size: 10 }, me: { id: 'bot-1' } },
     premiumSubscriptionCount: 0,
     roles: { cache: { size: 2 }, everyone: { id: 'guild-1' } },
     channels: {
-      cache: { size: 3, get: () => undefined },
+      cache: {
+        size: 3,
+        get: (id: string) => (targetChannel && id === targetChannel.id ? targetChannel : undefined),
+      },
       create: vi.fn(async (payload: unknown) => {
         createdChannels.push(payload);
-        return { id: 'new-channel', name: 'x' };
+        return { id: 'new-channel', name: 'x', delete: deleted };
       }),
     },
   };
@@ -64,8 +78,8 @@ function buildCommandContext(opts: FakeOptions, statsChannels: { channelId: stri
         if (name === 'kind') return opts.kind ?? null;
         return null;
       },
-      getChannel: (name: string) => (name === 'channel' && opts.channelId ? { id: opts.channelId } : null),
-      getInteger: () => null,
+      getChannel: (name: string) => (name === 'channel' ? targetChannel : null),
+      getInteger: (name: string) => (name === 'minutes' ? (opts.minutes ?? null) : null),
     },
     reply: vi.fn(async (payload: { embeds?: EmbedBuilder[]; ephemeral?: boolean }) => {
       replies.push(payload);
@@ -80,6 +94,7 @@ function buildCommandContext(opts: FakeOptions, statsChannels: { channelId: stri
     overrides: {
       setConfig: async <T>(_guildId: string, patch: Partial<T>) => {
         setConfigCalls.push(patch);
+        if (opts.setConfigError) throw opts.setConfigError;
         return { ...cfg, ...patch } as T;
       },
     },
@@ -95,7 +110,7 @@ function buildCommandContext(opts: FakeOptions, statsChannels: { channelId: stri
     config: async <T>() => cfg as T,
   };
 
-  return { c, replies, createdChannels, setConfigCalls };
+  return { c, replies, createdChannels, setConfigCalls, deleted };
 }
 
 function firstReplyText(replies: { embeds?: EmbedBuilder[] }[]): string {
@@ -169,5 +184,81 @@ describe('/statschannel', () => {
     expect(statsChannelCommand.requirement?.staffLevel).toBe('admin');
     expect(statsChannelCommand.requirement?.botPermissions).toHaveLength(1);
     expect(statsChannelCommand.data.name).toBe('statschannel');
+  });
+
+  it('keeps a newly created stats channel when the save succeeds but cache invalidation fails', async () => {
+    const { c, replies, deleted } = buildCommandContext(
+      { sub: 'create', template: 'Members: {members}', setConfigError: staleCacheError() },
+      [],
+    );
+    await statsChannelCommand.execute(c);
+    expect(deleted).not.toHaveBeenCalled();
+    expect(replies[0]?.embeds?.[0]?.data.color).toBe(0x22c55e);
+    expect(firstReplyText(replies)).toContain('<#new-channel>');
+    expect(firstReplyText(replies)).toContain(STALE_CACHE_MESSAGE);
+    expect(firstReplyText(replies)).not.toContain(realT('statschannel.saveFailed'));
+  });
+
+  it('rolls back a newly created stats channel when saving config fails for a real error', async () => {
+    const { c, replies, deleted } = buildCommandContext(
+      { sub: 'create', template: 'Members: {members}', setConfigError: new Error('db down') },
+      [],
+    );
+    await statsChannelCommand.execute(c);
+    expect(deleted).toHaveBeenCalledTimes(1);
+    expect(firstReplyText(replies)).toContain(realT('statschannel.saveFailed'));
+  });
+
+  it('reports a stale cache after adding a stats channel instead of a save failure', async () => {
+    const { c, replies } = buildCommandContext(
+      {
+        sub: 'add',
+        channelId: 'ch-add',
+        template: 'Members: {members}',
+        setConfigError: staleCacheError(),
+      },
+      [],
+    );
+    await statsChannelCommand.execute(c);
+    expect(replies[0]?.embeds?.[0]?.data.color).toBe(0x22c55e);
+    expect(firstReplyText(replies)).toContain(
+      realT('statschannel.added', { channel: '<#ch-add>', name: 'Members: 10' }),
+    );
+    expect(firstReplyText(replies)).toContain(STALE_CACHE_MESSAGE);
+    expect(firstReplyText(replies)).not.toContain(realT('statschannel.configFailed'));
+  });
+
+  it('reports a stale cache after removing a stats channel instead of a save failure', async () => {
+    const { c, replies } = buildCommandContext(
+      { sub: 'remove', channelId: 'c1', setConfigError: staleCacheError() },
+      [{ channelId: 'c1', template: 'Members: {members}' }],
+    );
+    await statsChannelCommand.execute(c);
+    expect(replies[0]?.embeds?.[0]?.data.color).toBe(0x22c55e);
+    expect(firstReplyText(replies)).toContain(realT('statschannel.removed', { channel: '<#c1>' }));
+    expect(firstReplyText(replies)).toContain(STALE_CACHE_MESSAGE);
+    expect(firstReplyText(replies)).not.toContain(realT('statschannel.configFailed'));
+  });
+
+  it('reports a stale cache after setting the refresh interval instead of a save failure', async () => {
+    const { c, replies } = buildCommandContext(
+      { sub: 'interval', minutes: 30, setConfigError: staleCacheError() },
+      [],
+    );
+    await statsChannelCommand.execute(c);
+    expect(replies[0]?.embeds?.[0]?.data.color).toBe(0x22c55e);
+    expect(firstReplyText(replies)).toContain(realT('statschannel.intervalSet', { minutes: 30 }));
+    expect(firstReplyText(replies)).toContain(STALE_CACHE_MESSAGE);
+    expect(firstReplyText(replies)).not.toContain(realT('statschannel.configFailed'));
+  });
+
+  it('still reports configFailed when saveConfig hits a real error', async () => {
+    const { c, replies } = buildCommandContext(
+      { sub: 'remove', channelId: 'c1', setConfigError: new Error('db down') },
+      [{ channelId: 'c1', template: 'Members: {members}' }],
+    );
+    await statsChannelCommand.execute(c);
+    expect(firstReplyText(replies)).toContain(realT('statschannel.configFailed'));
+    expect(firstReplyText(replies)).not.toContain(realT('statschannel.removed', { channel: '<#c1>' }));
   });
 });
