@@ -250,14 +250,35 @@ describe('processDelete', () => {
     return new GuildConfigStore(prisma, redis, new PluginRegistry([plugin]));
   }
 
-  it('stops serving the deleted settings from the config cache', async () => {
+  it('stops serving the deleted settings before the guild can be saved to again', async () => {
     const { prisma } = harness();
     const rows = { embeds: ['old'] };
     const store = cachedStore(rows);
     (prisma.guild.delete as any) = vi.fn(async () => {
+      await store.getConfig('g1', 'utility'); // cached right up to the delete
       rows.embeds = [];
     });
-    expect(await store.getConfig('g1', 'utility')).toEqual({ embeds: ['old'] });
+    let seenWhenRecreated: unknown;
+    (prisma.guild.upsert as any) = vi.fn(async () => {
+      seenWhenRecreated = await store.getConfig('g1', 'utility');
+      return { id: 'g1' };
+    });
+
+    await processDelete(depsFor(prisma, store), deleteJob());
+
+    expect(seenWhenRecreated).toEqual({ embeds: [] });
+    expect(await store.getConfig('g1', 'utility')).toEqual({ embeds: [] });
+  });
+
+  it('drops old settings cached by a read that finishes while the guild is being re-created', async () => {
+    const { prisma } = harness();
+    const rows = { embeds: ['old'] };
+    const store = cachedStore(rows);
+    (prisma.guild.upsert as any) = vi.fn(async () => {
+      await store.getConfig('g1', 'utility');
+      rows.embeds = [];
+      return { id: 'g1' };
+    });
 
     await processDelete(depsFor(prisma, store), deleteJob());
 
@@ -273,7 +294,7 @@ describe('processDelete', () => {
 
     await expect(processDelete(depsFor(prisma, configStore), deleteJob())).rejects.toThrow('database down');
 
-    expect(configStore.invalidate).toHaveBeenCalledWith('g1');
+    expect(configStore.invalidate).toHaveBeenLastCalledWith('g1');
   });
 
   it('still records the delete as done, and logs, when the config cache cannot be cleared', async () => {
@@ -287,7 +308,7 @@ describe('processDelete', () => {
     await processDelete(deps, deleteJob());
 
     expect(dataRequestCreateCalls).toHaveLength(1);
-    expect(deps.logger.error).toHaveBeenCalledOnce();
+    expect(deps.logger.error).toHaveBeenCalled();
   });
 
   it('deletes nothing when the API already told the admin the request failed', async () => {

@@ -208,6 +208,9 @@ export async function processDelete(
   await prisma.guild.delete({ where: { id: guildId } });
 
   try {
+    // Before the guild row exists again: from then on a save succeeds, and must not start from the deleted settings.
+    await clearCachedConfig(deps, guildId);
+
     // Re-create a minimal shell row so the guild id stays addressable (dashboard guild list, any future request
     // against this guildId) and so a completed `DataRequest` can be recorded at all (its FK requires the guild
     // to exist).
@@ -227,6 +230,7 @@ export async function processDelete(
       data: { guildId, type: 'DELETE', status: 'DONE', requestedBy, completedAt: new Date() },
     });
   } finally {
+    // Again, for a read that was already under way when the rows were deleted and cached them after the first clear.
     await clearCachedConfig(deps, guildId);
   }
 }
