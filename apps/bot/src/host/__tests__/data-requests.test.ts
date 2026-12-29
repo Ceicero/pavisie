@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Job } from 'bullmq';
+import type Redis from 'ioredis';
+import { z } from 'zod';
 import type { PrismaClient } from '@pavisie/database';
+import { GuildConfigStore, PluginRegistry, type Plugin } from '@pavisie/plugins/sdk';
 import {
   collectGuildExport,
   processDelete,
@@ -191,6 +194,7 @@ describe('processDelete', () => {
     const deps: DataRequestsWorkerDeps = {
       prisma,
       client,
+      configStore: { invalidate: vi.fn(async () => undefined) },
       connection: {} as any,
       logger: { error: vi.fn() } as any,
     };
@@ -208,15 +212,104 @@ describe('processDelete', () => {
     });
   });
 
-  function depsFor(prisma: PrismaClient): DataRequestsWorkerDeps {
+  function depsFor(
+    prisma: PrismaClient,
+    configStore: DataRequestsWorkerDeps['configStore'] = { invalidate: vi.fn(async () => undefined) },
+  ): DataRequestsWorkerDeps {
     return {
       prisma,
+      configStore,
       client: { guilds: { fetch: vi.fn(async () => ({ id: 'g1' })) } } as any,
       connection: {} as any,
       logger: { error: vi.fn(), warn: vi.fn() } as any,
     };
   }
   const deleteJob = () => fakeJob({ requestId: 'req-1', guildId: 'g1', requestedBy: 'user-1' });
+
+  /** A real config store over an in-memory Redis, reading the `embeds` a guild has saved from `rows` (the "database"). */
+  function cachedStore(rows: { embeds: string[] }) {
+    const prisma = {
+      pluginConfig: { findUnique: async () => ({ config: { embeds: rows.embeds } }) },
+      guildConfig: { findUnique: async () => null },
+    } as unknown as PrismaClient;
+    const plugin = {
+      manifest: {
+        id: 'utility',
+        name: 'Utility',
+        configSchema: z.object({ embeds: z.array(z.string()) }),
+        defaultConfig: { embeds: [] },
+      },
+      commands: [],
+    } as unknown as Plugin;
+    const entries = new Map<string, string>();
+    const redis = {
+      get: async (key: string) => entries.get(key) ?? null,
+      set: async (key: string, value: string) => entries.set(key, value),
+      del: async (...keys: string[]) => keys.forEach((key) => entries.delete(key)),
+    } as unknown as Redis;
+    return new GuildConfigStore(prisma, redis, new PluginRegistry([plugin]));
+  }
+
+  it('stops serving the deleted settings before the guild can be saved to again', async () => {
+    const { prisma } = harness();
+    const rows = { embeds: ['old'] };
+    const store = cachedStore(rows);
+    (prisma.guild.delete as any) = vi.fn(async () => {
+      await store.getConfig('g1', 'utility'); // cached right up to the delete
+      rows.embeds = [];
+    });
+    let seenWhenRecreated: unknown;
+    (prisma.guild.upsert as any) = vi.fn(async () => {
+      seenWhenRecreated = await store.getConfig('g1', 'utility');
+      return { id: 'g1' };
+    });
+
+    await processDelete(depsFor(prisma, store), deleteJob());
+
+    expect(seenWhenRecreated).toEqual({ embeds: [] });
+    expect(await store.getConfig('g1', 'utility')).toEqual({ embeds: [] });
+  });
+
+  it('drops old settings cached by a read that finishes while the guild is being re-created', async () => {
+    const { prisma } = harness();
+    const rows = { embeds: ['old'] };
+    const store = cachedStore(rows);
+    (prisma.guild.upsert as any) = vi.fn(async () => {
+      await store.getConfig('g1', 'utility');
+      rows.embeds = [];
+      return { id: 'g1' };
+    });
+
+    await processDelete(depsFor(prisma, store), deleteJob());
+
+    expect(await store.getConfig('g1', 'utility')).toEqual({ embeds: [] });
+  });
+
+  it('clears the config cache even when re-creating the guild fails after the delete', async () => {
+    const { prisma } = harness();
+    (prisma.guild.upsert as any) = vi.fn(async () => {
+      throw new Error('database down');
+    });
+    const configStore = { invalidate: vi.fn(async () => undefined) };
+
+    await expect(processDelete(depsFor(prisma, configStore), deleteJob())).rejects.toThrow('database down');
+
+    expect(configStore.invalidate).toHaveBeenLastCalledWith('g1');
+  });
+
+  it('still records the delete as done, and logs, when the config cache cannot be cleared', async () => {
+    const { prisma, dataRequestCreateCalls } = harness();
+    const deps = depsFor(prisma, {
+      invalidate: vi.fn(async () => {
+        throw new Error('redis down');
+      }),
+    });
+
+    await processDelete(deps, deleteJob());
+
+    expect(dataRequestCreateCalls).toHaveLength(1);
+    expect(deps.logger.error).toHaveBeenCalled();
+  });
 
   it('deletes nothing when the API already told the admin the request failed', async () => {
     const { prisma, guildDeleteCalls, dataRequestCreateCalls } = harness('FAILED');
@@ -253,6 +346,7 @@ describe('processDelete', () => {
     const deps: DataRequestsWorkerDeps = {
       prisma,
       client,
+      configStore: { invalidate: vi.fn(async () => undefined) },
       connection: {} as any,
       logger: { error: vi.fn() } as any,
     };

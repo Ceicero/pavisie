@@ -4,6 +4,7 @@ import type { Client } from 'discord.js';
 import type { Logger } from 'pino';
 import { env } from '@pavisie/core';
 import { ensureGuild, markGuildLeft, type PrismaClient } from '@pavisie/database';
+import type { GuildConfigStore } from '@pavisie/plugins/sdk';
 
 export const DATA_REQUESTS_QUEUE_NAME = 'data-requests';
 
@@ -19,6 +20,7 @@ const EXPORT_RESULT_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 export interface DataRequestsWorkerDeps {
   client: Client;
   prisma: PrismaClient;
+  configStore: Pick<GuildConfigStore, 'invalidate'>;
   connection: RedisOptions;
   logger: Logger;
   concurrency?: number;
@@ -161,6 +163,22 @@ export async function processExport(prisma: PrismaClient, job: Job<DataRequestJo
   });
 }
 
+/**
+ * Drops the guild's cached settings once its rows are gone. Until they expire, cached copies keep applying the
+ * deleted settings (staff roles, message logging), and a command that edits a list, such as saving an embed, would
+ * write the deleted entries back to the database. The rows are already deleted, so a Redis error is only logged.
+ */
+async function clearCachedConfig(deps: DataRequestsWorkerDeps, guildId: string): Promise<void> {
+  try {
+    await deps.configStore.invalidate(guildId);
+  } catch (err) {
+    deps.logger.error(
+      { err, guildId },
+      'data-requests: deleted a guild but could not clear its cached config; it stays in use until it expires',
+    );
+  }
+}
+
 export async function processDelete(
   deps: DataRequestsWorkerDeps,
   job: Job<DataRequestJobData>,
@@ -189,24 +207,32 @@ export async function processDelete(
   // that asked for it.
   await prisma.guild.delete({ where: { id: guildId } });
 
-  // Re-create a minimal shell row so the guild id stays addressable (dashboard guild list, any future request
-  // against this guildId) and so a completed `DataRequest` can be recorded at all (its FK requires the guild
-  // to exist).
-  const stillPresent = await client.guilds.fetch(guildId).catch(() => null);
-  await ensureGuild(prisma, {
-    id: before.id,
-    name: before.name,
-    iconHash: before.iconHash,
-    ownerId: before.ownerId,
-    memberCount: before.memberCount ?? undefined,
-  });
-  if (!stillPresent) {
-    await markGuildLeft(prisma, guildId).catch(() => undefined);
-  }
+  try {
+    // Before the guild row exists again: from then on a save succeeds, and must not start from the deleted settings.
+    await clearCachedConfig(deps, guildId);
 
-  await prisma.dataRequest.create({
-    data: { guildId, type: 'DELETE', status: 'DONE', requestedBy, completedAt: new Date() },
-  });
+    // Re-create a minimal shell row so the guild id stays addressable (dashboard guild list, any future request
+    // against this guildId) and so a completed `DataRequest` can be recorded at all (its FK requires the guild
+    // to exist).
+    const stillPresent = await client.guilds.fetch(guildId).catch(() => null);
+    await ensureGuild(prisma, {
+      id: before.id,
+      name: before.name,
+      iconHash: before.iconHash,
+      ownerId: before.ownerId,
+      memberCount: before.memberCount ?? undefined,
+    });
+    if (!stillPresent) {
+      await markGuildLeft(prisma, guildId).catch(() => undefined);
+    }
+
+    await prisma.dataRequest.create({
+      data: { guildId, type: 'DELETE', status: 'DONE', requestedBy, completedAt: new Date() },
+    });
+  } finally {
+    // Again, for a read that was already under way when the rows were deleted and cached them after the first clear.
+    await clearCachedConfig(deps, guildId);
+  }
 }
 
 async function processDataRequestJob(

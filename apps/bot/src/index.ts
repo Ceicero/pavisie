@@ -197,6 +197,7 @@ async function main(): Promise<void> {
   const dataRequestsWorker = createDataRequestsWorker({
     client,
     prisma,
+    configStore: host.configStore,
     connection: bullConnectionOptions,
     logger,
   });
