@@ -18,7 +18,7 @@ export async function nextTicketNumber(prisma: PrismaClient, guildId: string): P
 
 /**
  * Fetches the next ticket number and calls `create(number)`, retrying when the number was taken in the meantime.
- * Calls for the same guild take turns, so many members opening tickets at once all get one; see `withNumberRetry`.
+ * Calls for the same guild take turns, so a burst doesn't run out of attempts; see `withNumberRetry` for the limits.
  */
 export function withNextTicketNumber<T>(
   prisma: PrismaClient,
