@@ -225,7 +225,7 @@ export function useRequestDataExport(guildId: string) {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: () => apiFetch<DataRequestDto>(`/guilds/${guildId}/data/export`, { method: 'POST' }),
-    onSuccess: () => {
+    onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.dataRequests(guildId) });
     },
   });
@@ -240,7 +240,7 @@ export function useRequestDataDelete(guildId: string) {
         method: 'POST',
         body: { confirm: confirmationPhrase },
       }),
-    onSuccess: () => {
+    onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: queryKeys.dataRequests(guildId) });
     },
   });
