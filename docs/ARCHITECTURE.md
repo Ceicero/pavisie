@@ -642,6 +642,7 @@ Components (all accessible, keyboard-friendly, dark-mode aware, `cn()` helper): 
 ## 13. Testing conventions
 
 - Vitest per package (`vitest.config.ts`, `test/**/*.test.ts` or `src/**/__tests__/*.test.ts`). Pure logic is separated from discord.js so tests need no gateway. Mock Redis with `ioredis-mock` where needed. Required suites: core (encryption, signatures, staff level, hierarchy, rate limiter, safe-regex, ssrf, sanitize, time), plugins (automod rule evaluators, moderation escalation + hierarchy integration, registry validation, config store merge), api (auth guard, csrf, guild access, webhook signature routes), database (schema smoke: prisma validate in CI).
+- Behaviour that depends on Postgres itself (row locks, rollbacks, unique constraints) goes in `*.db.test.ts` files using `createTestDatabase()` from `@pavisie/database/testing`. Each file gets its own migrated, throwaway database. They run in CI, and locally only when `TEST_DATABASE_URL` is set (a role that may create databases); outside CI, `DATABASE_URL` is ignored.
 - CI (`.github/workflows/ci.yml`): node 22 + pnpm 9 (`pnpm/action-setup`), `pnpm install --frozen-lockfile`, `pnpm db:generate`, `pnpm lint`, `pnpm typecheck`, `pnpm test`, `pnpm build`; services postgres:16 + redis:7; step `prisma migrate deploy` + `prisma validate` against the service DB; Playwright job optional (`if: github.event_name == 'push'`) with browsers cached.
 
 ## 14. Docker

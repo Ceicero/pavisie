@@ -8,6 +8,7 @@ import {
   resolveLocale,
 } from '@pavisie/core';
 import { nextEnforcerRecordNumber } from '@pavisie/database/guild';
+import { inTurn } from '@pavisie/database/turns';
 import { Prisma, type EnforcerRecord, type ModerationCase, type PrismaClient } from '@pavisie/database';
 import {
   discordErrorCode,
@@ -64,7 +65,7 @@ export async function withNextRecordNumber<T>(
   guildId: string,
   create: (recordNumber: number) => Promise<T>,
 ): Promise<T> {
-  return withRecordNumberRetry(async () => {
+  return withRecordNumberRetry(guildId, async () => {
     const recordNumber = await nextEnforcerRecordNumber(prisma, guildId);
     return create(recordNumber);
   });
@@ -77,19 +78,24 @@ export async function withNextRecordNumber<T>(
  * interactive transaction: Postgres aborts a transaction as soon as one statement violates a constraint, so a
  * second `create` on the same `tx` would fail with "current transaction is aborted" instead of taking the next
  * free number. Restarting means `decide()` opens a fresh transaction and re-reads the number.
+ *
+ * Like `withNextCaseNumber`, calls for one guild run one at a time within this process, so a burst of
+ * violations doesn't use up its attempts competing for the same number.
  */
-async function withRecordNumberRetry<T>(attempt: () => Promise<T>): Promise<T> {
-  let lastError: unknown;
-  for (let i = 0; i < RECORD_NUMBER_MAX_ATTEMPTS; i++) {
-    try {
-      return await attempt();
-    } catch (err) {
-      lastError = err;
-      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') continue;
-      throw err;
+function withRecordNumberRetry<T>(guildId: string, attempt: () => Promise<T>): Promise<T> {
+  return inTurn(`enforcer-record:${guildId}`, async () => {
+    let lastError: unknown;
+    for (let i = 0; i < RECORD_NUMBER_MAX_ATTEMPTS; i++) {
+      try {
+        return await attempt();
+      } catch (err) {
+        lastError = err;
+        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') continue;
+        throw err;
+      }
     }
-  }
-  throw lastError;
+    throw lastError;
+  });
 }
 
 /**
@@ -935,7 +941,7 @@ export function createEnforcerService(ctx: PluginContext): EnforcerService {
         try {
           // The retry wraps the whole transaction: a record-number collision aborts it, so the next attempt has
           // to start a fresh one and re-read the number.
-          decisionRow = await withRecordNumberRetry(() =>
+          decisionRow = await withRecordNumberRetry(input.guildId, () =>
             ctx.prisma.$transaction(async (tx) => {
               const recordNumber = await nextRecordNumberWithin(tx, input.guildId);
               const created = await tx.enforcerRecord.create({
