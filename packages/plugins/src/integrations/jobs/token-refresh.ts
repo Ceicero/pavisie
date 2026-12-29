@@ -1,5 +1,6 @@
 import type { PluginJob } from '../../sdk';
 import { providerIdFromEnum } from '../providers';
+import { isTimeoutError } from '../http';
 import { refreshOAuthToken, type OAuthRefreshableProviderId } from '../providers/oauth-tokens';
 
 const WINDOW_MS = 30 * 60 * 1000; // refresh anything expiring within the next 30 minutes
@@ -39,7 +40,17 @@ export const tokenRefreshJob: PluginJob = {
       const providerId = providerIdFromEnum(token.connection.provider);
       if (!isRefreshableProvider(providerId)) continue;
 
-      const refreshed = await refreshOAuthToken(ctx, providerId, token);
+      let refreshed: string | null;
+      try {
+        refreshed = await refreshOAuthToken(ctx, providerId, token);
+      } catch (err) {
+        if (!isTimeoutError(err)) throw err;
+        ctx.logger.warn(
+          { connectionId: token.connectionId, provider: providerId },
+          'integrations: token refresh timed out; will retry next run',
+        );
+        continue;
+      }
       if (!refreshed) {
         await ctx.prisma.integrationConnection
           .update({

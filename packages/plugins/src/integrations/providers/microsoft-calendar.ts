@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { EMBED_LIMITS, truncate } from '@pavisie/core';
+import { providerFetch } from '../http';
 import { getValidAccessToken } from './oauth-tokens';
 import { claimAlertOnce, markConnectionError, markConnectionSynced, sendConnectionAlert } from './util';
 import type { IntegrationProviderDef } from './types';
@@ -67,7 +68,7 @@ export const microsoftCalendarProvider: IntegrationProviderDef = {
     const end = new Date(now.getTime() + LOOKAHEAD_HOURS * 60 * 60 * 1000);
     const params = new URLSearchParams({ startDateTime: now.toISOString(), endDateTime: end.toISOString() });
 
-    const res = await fetch(`https://graph.microsoft.com/v1.0/me/calendarview?${params.toString()}`, {
+    const res = await providerFetch(`https://graph.microsoft.com/v1.0/me/calendarview?${params.toString()}`, {
       headers: { Authorization: `Bearer ${accessToken}`, Prefer: 'outlook.timezone="UTC"' },
     });
     if (!res.ok) {

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { redisKey } from '@pavisie/core';
 import type { PluginContext } from '../../sdk';
+import { providerFetch } from '../http';
 import { formatRedditPostEmbed, isRedditPostNsfw, type RedditPost } from '../formatters/reddit';
 import {
   claimAlertOnce,
@@ -50,7 +51,7 @@ async function getRedditAppToken(ctx: PluginContext): Promise<string | null> {
   if (cached) return cached;
 
   const basic = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
-  const res = await fetch(TOKEN_URL, {
+  const res = await providerFetch(TOKEN_URL, {
     method: 'POST',
     headers: {
       Authorization: `Basic ${basic}`,
@@ -88,7 +89,7 @@ export const redditProvider: IntegrationProviderDef = {
     const raw = (connection.config as Record<string, unknown> | null) ?? {};
     const nsfwFilter = raw.nsfwFilter !== false;
 
-    const res = await fetch(`${API_BASE}/r/${encodeURIComponent(config.target)}/new?limit=5`, {
+    const res = await providerFetch(`${API_BASE}/r/${encodeURIComponent(config.target)}/new?limit=5`, {
       headers: { Authorization: `Bearer ${token}`, 'User-Agent': userAgent },
     });
     if (!res.ok) {

@@ -4,6 +4,7 @@ import { roleMention } from '../../sdk';
 import type { PluginContext } from '../../sdk';
 import { postAlert, type AlertTarget } from '../embeds';
 import type { AlertEmbedData } from '../formatters/types';
+import { isTimeoutError } from '../http';
 
 const DEFAULT_DEDUPE_TTL_SECONDS = 60 * 60 * 24 * 3; // 3 days — comfortably longer than any poll cadence.
 
@@ -73,7 +74,11 @@ export async function markConnectionError(
   connectionId: string,
   error: unknown,
 ): Promise<void> {
-  const message = error instanceof Error ? error.message : String(error);
+  const message = isTimeoutError(error)
+    ? 'The provider took too long to respond. Pavisie will try again on the next check.'
+    : error instanceof Error
+      ? error.message
+      : String(error);
   try {
     await ctx.prisma.integrationConnection.update({
       where: { id: connectionId },

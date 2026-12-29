@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { EMBED_LIMITS, truncate } from '@pavisie/core';
+import { providerFetch } from '../http';
 import { getValidAccessToken } from './oauth-tokens';
 import { claimAlertOnce, markConnectionError, markConnectionSynced, sendConnectionAlert } from './util';
 import type { IntegrationProviderDef } from './types';
@@ -72,7 +73,7 @@ export const instagramProvider: IntegrationProviderDef = {
     }
 
     const params = new URLSearchParams({ fields: MEDIA_FIELDS, access_token: accessToken });
-    const res = await fetch(`https://graph.instagram.com/me/media?${params.toString()}`);
+    const res = await providerFetch(`https://graph.instagram.com/me/media?${params.toString()}`);
     if (!res.ok) {
       await markConnectionError(ctx, connection.id, `Instagram request failed (${res.status}).`);
       return;

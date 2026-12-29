@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { IntegrationConnection } from '@pavisie/database';
 import { redisKey } from '@pavisie/core';
 import type { PluginContext } from '../../sdk';
+import { isTimeoutError, providerFetch } from '../http';
 import { formatTwitchStreamEmbed, type TwitchStream } from '../formatters/twitch';
 import {
   claimAlertOnce,
@@ -73,7 +74,7 @@ export async function getTwitchAppToken(ctx: TwitchAppTokenContext): Promise<str
     client_secret: clientSecret,
     grant_type: 'client_credentials',
   });
-  const res = await fetch(`${TOKEN_URL}?${params.toString()}`, { method: 'POST' });
+  const res = await providerFetch(`${TOKEN_URL}?${params.toString()}`, { method: 'POST' });
   if (!res.ok) {
     ctx.logger.warn({ status: res.status }, 'integrations/twitch: failed to obtain app token');
     return null;
@@ -86,7 +87,7 @@ export async function getTwitchAppToken(ctx: TwitchAppTokenContext): Promise<str
 async function helixFetch<T>(ctx: TwitchAppTokenContext, path: string, token: string): Promise<T | null> {
   const clientId = ctx.env.TWITCH_CLIENT_ID;
   if (!clientId) return null;
-  const res = await fetch(`${HELIX_BASE}${path}`, {
+  const res = await providerFetch(`${HELIX_BASE}${path}`, {
     headers: { Authorization: `Bearer ${token}`, 'Client-Id': clientId },
   });
   if (!res.ok) {
@@ -126,7 +127,7 @@ export async function lookupTwitchUser(ctx: TwitchAppTokenContext, login: string
   try {
     const token = await getTwitchAppToken(ctx);
     if (!token) return { status: 'error' };
-    const res = await fetch(`${HELIX_BASE}/users?login=${encodeURIComponent(login.toLowerCase())}`, {
+    const res = await providerFetch(`${HELIX_BASE}/users?login=${encodeURIComponent(login.toLowerCase())}`, {
       headers: { Authorization: `Bearer ${token}`, 'Client-Id': clientId },
     });
     if (res.status === 400) return { status: 'not_found' };
@@ -229,7 +230,7 @@ async function listStreamOnlineSubscriptions(
   for (let page = 0; page < SUBSCRIPTION_LIST_PAGE_LIMIT; page++) {
     const query = new URLSearchParams({ type: 'stream.online', first: '100' });
     if (cursor) query.set('after', cursor);
-    const res = await fetch(`${HELIX_BASE}/eventsub/subscriptions?${query.toString()}`, {
+    const res = await providerFetch(`${HELIX_BASE}/eventsub/subscriptions?${query.toString()}`, {
       headers: { Authorization: `Bearer ${token}`, 'Client-Id': clientId },
     });
     if (!res.ok) {
@@ -254,7 +255,7 @@ async function deleteEventSubSubscription(
   subscriptionId: string,
 ): Promise<boolean> {
   if (helixBackedOff()) return false;
-  const res = await fetch(`${HELIX_BASE}/eventsub/subscriptions?id=${encodeURIComponent(subscriptionId)}`, {
+  const res = await providerFetch(`${HELIX_BASE}/eventsub/subscriptions?id=${encodeURIComponent(subscriptionId)}`, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${token}`, 'Client-Id': clientId },
   });
@@ -348,7 +349,7 @@ export async function ensureTwitchEventSub(
   }
 
   if (helixBackedOff()) return 'failed';
-  const res = await fetch(`${HELIX_BASE}/eventsub/subscriptions`, {
+  const res = await providerFetch(`${HELIX_BASE}/eventsub/subscriptions`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Client-Id': clientId, 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -577,7 +578,12 @@ export const twitchProvider: IntegrationProviderDef = {
     if (usingEventSub) {
       // `failed` leaves the connection as `ensureTwitchEventSub` left it (ERROR for a missing Twitch user) —
       // marking it synced here would immediately wipe that error again.
-      const result = await ensureTwitchEventSub(ctx, connection);
+      // A timeout is transient like a 5xx: flipping to ERROR would make `handleTwitchInbound` ignore live pushes.
+      const result = await ensureTwitchEventSub(ctx, connection).catch((err: unknown) => {
+        if (!isTimeoutError(err)) throw err;
+        ctx.logger.warn({ connectionId: connection.id }, 'integrations/twitch: EventSub check timed out');
+        return 'failed' as const;
+      });
       if (result !== 'failed') await markConnectionSynced(ctx, connection.id);
       return;
     }

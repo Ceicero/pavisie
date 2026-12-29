@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { formatYoutubeUploadEmbed } from '../formatters/youtube';
+import { providerFetch } from '../http';
 import {
   claimAlertOnce,
   markConnectionError,
@@ -41,7 +42,7 @@ interface YoutubePlaylistItemsResponse {
 }
 
 async function resolveUploadsPlaylistId(apiKey: string, channelId: string): Promise<string | null> {
-  const res = await fetch(
+  const res = await providerFetch(
     `${API_BASE}/channels?part=contentDetails&id=${encodeURIComponent(channelId)}&key=${apiKey}`,
   );
   if (!res.ok) return null;
@@ -86,7 +87,7 @@ export const youtubeProvider: IntegrationProviderDef = {
     }
 
     // playlistItems quota cost is 1 unit/call (vs 100 for search.list) — this is the quota-conscious way to poll uploads.
-    const res = await fetch(
+    const res = await providerFetch(
       `${API_BASE}/playlistItems?part=snippet&maxResults=5&playlistId=${encodeURIComponent(uploadsPlaylistId)}&key=${apiKey}`,
     );
     if (!res.ok) {
