@@ -5,6 +5,7 @@ import { ensureGuild, type PrismaClient } from '@pavisie/database';
 import { createTestDatabase, testDatabaseUrl, type TestDatabase } from '@pavisie/database/testing';
 import { withNextRecordNumber } from '../src/enforcer/service';
 import { GuildConfigStore, PluginRegistry, defineManifest, definePlugin } from '../src/sdk';
+import { withNextTicketNumber } from '../src/tickets/number';
 
 /**
  * Row locks, rollbacks and unique constraints can't be reproduced by the in-memory Prisma fakes, so these run on
@@ -111,5 +112,19 @@ describe.skipIf(!testDatabaseUrl)('concurrent writes on a real Postgres', () => 
       orderBy: { recordNumber: 'asc' },
     });
     expect(rows.map((row) => row.recordNumber)).toEqual(Array.from({ length: 25 }, (_, i) => i + 1));
+  }, 30_000);
+
+  it('saves every ticket when many members open one at once', async () => {
+    const results = await Promise.allSettled(
+      Array.from({ length: 25 }, (_, i) =>
+        withNextTicketNumber(prisma, guildId, (number) =>
+          prisma.ticket.create({ data: { guildId, number, openerId: `u${i}`, mode: 'CHANNEL' } }),
+        ),
+      ),
+    );
+
+    expect(results.filter((r) => r.status === 'rejected')).toEqual([]);
+    const rows = await prisma.ticket.findMany({ where: { guildId }, orderBy: { number: 'asc' } });
+    expect(rows.map((row) => row.number)).toEqual(Array.from({ length: 25 }, (_, i) => i + 1));
   }, 30_000);
 });

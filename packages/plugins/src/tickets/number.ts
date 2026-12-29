@@ -1,7 +1,7 @@
-// Ticket number allocation, mirroring `@pavisie/database`'s `nextCaseNumber`/`withNextCaseNumber` pattern
-// (packages/database/src/guild.ts) for `Ticket.number` — kept local since that helper is specific to
-// `ModerationCase`/`EnforcerRecord` and this plugin doesn't own the database package.
-import { Prisma, type PrismaClient } from '@pavisie/database';
+// Ticket number allocation for `Ticket.number`, the counterpart of `nextCaseNumber`/`withNextCaseNumber` in
+// packages/database/src/guild.ts.
+import type { PrismaClient } from '@pavisie/database';
+import { withNumberRetry } from '@pavisie/database/numbering';
 
 /**
  * Computes the next `Ticket.number` for a guild as `MAX(number) + 1`. A single `aggregate` read needs no
@@ -16,26 +16,14 @@ export async function nextTicketNumber(prisma: PrismaClient, guildId: string): P
   return (agg._max.number ?? 0) + 1;
 }
 
-const TICKET_NUMBER_MAX_ATTEMPTS = 3;
-
-/** Fetches the next ticket number and calls `create(number)`, retrying up to 3 times on a `[guildId, number]` P2002 violation. */
-export async function withNextTicketNumber<T>(
+/**
+ * Fetches the next ticket number and calls `create(number)`, retrying when the number was taken in the meantime.
+ * Calls for the same guild take turns, so many members opening tickets at once all get one; see `withNumberRetry`.
+ */
+export function withNextTicketNumber<T>(
   prisma: PrismaClient,
   guildId: string,
   create: (number: number) => Promise<T>,
 ): Promise<T> {
-  let lastError: unknown;
-  for (let attempt = 0; attempt < TICKET_NUMBER_MAX_ATTEMPTS; attempt++) {
-    const number = await nextTicketNumber(prisma, guildId);
-    try {
-      return await create(number);
-    } catch (err) {
-      lastError = err;
-      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
-        continue;
-      }
-      throw err;
-    }
-  }
-  throw lastError;
+  return withNumberRetry(`ticket:${guildId}`, async () => create(await nextTicketNumber(prisma, guildId)));
 }
