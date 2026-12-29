@@ -18,13 +18,13 @@ default.
 | `/suggestions setup`                                                         | Choose the suggestions channel                                                                             | Moderator+                                |
 | `/suggestions status <number> <status> [note]`                               | Change a suggestion's status                                                                               | Moderator+                                |
 | `/suggestions list [status]`                                                 | List suggestions                                                                                           | Moderator+                                |
-| `/announce schedule <channel> <when> <message>`                              | Schedule an announcement (cron, ISO date/time, or duration)                                                | Moderator+                                |
+| `/announce schedule <channel> <when> [message] [embed_*]`                    | Schedule a message, an embed or both (cron, ISO date/time, or duration)                                    | Moderator+                                |
 | `/announce list \| cancel \| preview`                                        | Manage scheduled announcements                                                                             | Moderator+                                |
 | `/remind set <when> <message> [channel] [recurring]`                         | Set a reminder (DM by default, or post in a channel)                                                       | Everyone                                  |
 | `/remind list \| cancel`                                                     | Manage your reminders                                                                                      | Owner, or moderator+ to cancel others'    |
 | `/event create`                                                              | Create an event with RSVP, optionally as a native Discord scheduled event                                  | Helper+                                   |
 | `/event list \| cancel \| rsvps`                                             | Manage events                                                                                              | Helper+                                   |
-| `/tag show <name> [ephemeral]`                                               | Post a tag (custom command); staff-only tags need helper+                                                  | Everyone                                  |
+| `/tag show <name> [ephemeral] [args]`                                        | Post a tag (custom command); staff-only tags need helper+                                                  | Everyone                                  |
 | `/tag list`                                                                  | List this server's tags (staff-only tags hidden from non-staff)                                            | Everyone                                  |
 | `/tag create <name> [content] [staff_only]`                                  | Create a tag; omit or leave `content` blank to open a modal with embed fields                              | Moderator+                                |
 | `/tag edit <name>`                                                           | Edit a tag's content / embed title / embed description in a modal                                          | Moderator+                                |
@@ -84,6 +84,10 @@ such as `-04:00` is that exact instant. A local time that does not exist on a sp
 happens twice on a fall-back day, is rejected until the input includes an offset. A duration is an offset from
 now.
 
+An announcement needs a `message`, an embed, or both. The embed options are `embed_title`, `embed_description`,
+`embed_color`, `embed_footer` and `embed_image`; a color alone does not count as an embed. The image URL must be a
+public `https://` address, and is checked when the announcement is scheduled.
+
 ## Config keys (`configSchema`)
 
 ```
@@ -123,8 +127,13 @@ birthdays.allowSelfService   boolean       Members may set/remove their OWN birt
 
 - A tag is plain text (≤2000 chars) and/or a flat embed (title, description, color, image URL, footer). Content is
   rendered with the same fixed, non-recursive variable set as welcome messages — `{user}`, `{user.tag}`,
-  `{user.id}`, `{server}`, `{memberCount}`, `{mention}` — and **nothing else is ever evaluated** (no scripting
-  language, no nested tags). Unknown tokens are left as-is.
+  `{user.id}`, `{server}`, `{memberCount}`, `{mention}` — plus `{args}`, and **nothing else is ever evaluated** (no
+  scripting language, no nested tags). Unknown tokens are left as-is.
+- `{args}` is the text given to `/tag show`'s optional `args` option. It is blank when the option is omitted and in
+  auto-responder replies.
+- Separate several replies in the text content with `|||` to send one at random each time, from `/tag show` and
+  auto-responders alike. Blank replies are ignored, and with fewer than two left the content is sent as written.
+  The embed is not split.
 - Replies always use `allowedMentions: { parse: [] }`; the only mention a tag can produce is the invoker's own
   `{mention}`. Tags can never ping `@everyone`, `@here`, or roles.
 - Names are 1-32 chars, lowercase `a-z0-9` plus `-`/`_`, unique per server.

@@ -39,14 +39,6 @@ any VPS via `docker-compose.yml` behind Caddy — see `infra/DEPLOYMENT.md`.
   the API, waits for `/health`, then runs the web app against it — this isn't a limitation of the
   tests so much as a note for anyone trying to run `pnpm test:e2e` locally: it will hang or fail
   against the web app alone with no API behind it.
-- **Engagement XP adjustments don't re-sync level-role rewards instantly.** `/level xp give|remove|
-set` (and the equivalent dashboard action) changes a member's stored XP/level immediately, but
-  level-role rewards are only granted/revoked when a member naturally levels up through
-  `level.up` events **or** when a staff member explicitly runs `/level rewards sync` (or the
-  dashboard's equivalent), which recomputes every ranked member's role rewards in one pass. Manually
-  setting someone to level 20 doesn't hand them the level-20 role until that sync runs. This is a
-  deliberate scope boundary (avoiding an automatic bulk role-mutation on every admin edit) rather than
-  an oversight, but it's easy to expect otherwise, so it's called out here.
 - **Analytics dashboard has no collection job yet.** `/dashboard/[guildId]/analytics` reads
   `GuildAnalyticsDaily` and renders charts when `GuildConfig.dataCollectionEnabled` is on, but the
   scheduled job that actually populates `GuildAnalyticsDaily` day-by-day is v1 work (see below) — the

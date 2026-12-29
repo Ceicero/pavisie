@@ -27,7 +27,7 @@ message rather than hanging, so the cause is almost always right there.
 **"Missing required environment variable(s): DISCORD_TOKEN"** (or `DATABASE_URL` / `REDIS_URL` /
 `DISCORD_CLIENT_ID`)
 → One of the required values in your `.env` is blank. Open `.env` in the repo root, fill it in, and
-restart. See the README's [local setup](README.md#local-setup) section for where each value comes
+restart. See the README's [local setup](../README.md#local-setup--with-docker) section for where each value comes
 from.
 
 **Bot process crashes immediately with a Discord.js `AuthenticationError` / "401: Unauthorized"**
@@ -47,7 +47,7 @@ in the Developer Portal. Two places must agree:
    must match what you turned on in the Portal.
 
 Message Content additionally requires Discord's own approval once a bot is in 100+ servers — see
-the README's [Discord Developer Portal setup](README.md#discord-developer-portal-setup) section.
+the README's [Discord Developer Portal setup](../README.md#discord-developer-portal-setup) section.
 Below that threshold it works immediately once you flip the toggle.
 
 **Bot starts but never goes "ready" / hangs on "logging in"**
@@ -77,7 +77,7 @@ bot does not register anything.
      instant updates instead of waiting.
 3. Check the bot was actually invited with the `applications.commands` scope, not just `bot`. If
    you built your own invite URL by hand and left this scope out, re-invite the bot using the full
-   URL from the README's [invite URL](README.md#invite-url) section (which always includes both
+   URL from the README's [invite URL](../README.md#invite-url) section (which always includes both
    scopes) — Discord won't show slash commands for a bot that was never granted this scope, even if
    registration succeeded.
 4. If commands changed (renamed, added, removed) and old ones still show up or new ones don't, re-run
@@ -283,7 +283,7 @@ injected into the service's environment.
   deploy. A deploy that starts serving before migrations run will error on every database query.
 - **Public domains**: generate a Railway public domain for `api`, `dashboard`, and `web` (Settings →
   Networking → Generate Domain), or attach your own custom domains (recommended — see the README's
-  [production deployment](README.md#production-deployment) section for why a shared custom domain
+  [production deployment](../README.md#production-deployment) section for why a shared custom domain
   avoids cross-site cookie issues). Whichever URLs you end up with must be reflected back into
   `DISCORD_OAUTH_REDIRECT_URI` (Developer Portal + `.env`), `DASHBOARD_URL`, `API_BASE_URL`,
   `WEB_URL`, and the matching `NEXT_PUBLIC_*` build-time variables — Railway env var changes to

@@ -52,15 +52,15 @@ Each of these is implemented in code today, not aspirational — file references
   present) must be in the allowlist (`DASHBOARD_URL`, `WEB_URL`). A stolen cookie alone isn't enough
   to make a state-changing request cross-site.
 - **Origin allowlist** — CORS is a strict `[DASHBOARD_URL, WEB_URL]` allowlist, not a wildcard.
-- **Signature verification** — every inbound webhook (Discord interactions, GitHub, generic, Twitch
-  EventSub) is verified with a constant-time HMAC/ed25519 check against the raw request body before
+- **Signature verification** — every inbound webhook (GitHub, generic, Twitch EventSub) is verified
+  with a constant-time HMAC check against the raw request body before
   anything in it is trusted. `packages/core/src/crypto/signatures.ts`.
 - **SSRF guard** — any outbound URL the platform fetches based on user/admin input (webhook targets,
   integration callbacks) is checked with `assertPublicHttpUrl`: resolves DNS, rejects private/
   loopback/link-local/metadata-service IPs and non-standard ports. `packages/core/src/utils/ssrf.ts`.
 - **Rate limits** — global Fastify rate limiting (300/min/IP, auth routes 20/min), plus a bot-side
   global 20 commands/10s per user, plus per-command cooldowns where configured
-  (`requirement.cooldown`). Redis sliding-window implementation in `packages/core/src/ratelimit.ts`.
+  (`requirement.cooldown`). Redis fixed-window implementation in `packages/core/src/ratelimit.ts`.
 - **Hierarchy checks** — every moderation action (bot or dashboard-triggered) runs through
   `checkModerationTarget` before it executes: refuses to act on the actor themself, the bot, the
   guild owner, a bot owner, or anyone at or above the actor's/bot's own role position.
@@ -139,8 +139,8 @@ secret — treat it seriously even on suspicion alone.
    `refreshTokenEnc`, `TwitchChatChannel.overlayTokenEnc`/`ttsOpenAiKeyEnc`/`bridgeWebhookTokenEnc`,
    `WebhookEndpoint.secretEnc`, and the `ai` plugin's `PluginConfig.config.apiKeyEnc`, decrypting each (via the same primary-then-previous
    fallback) and re-encrypting under the current `ENCRYPTION_KEY`. It's idempotent and safe to
-   re-run; use `--reencrypt:secrets -- --dry-run` (i.e. `pnpm --filter @pavisie/database exec tsx
-scripts/reencrypt-secrets.ts --dry-run`) first if you want a preview without writing anything. The
+   re-run; use `pnpm --filter @pavisie/database exec tsx scripts/reencrypt-secrets.ts --dry-run`
+   first if you want a preview without writing anything. The
    script is `packages/database/scripts/reencrypt-secrets.ts` — if a future encrypted field is added
    to the schema or a plugin's config, add it to that script's coverage.
 5. Once the script reports zero failures, remove `ENCRYPTION_KEY_PREVIOUS` (leaving it set
@@ -188,7 +188,8 @@ makes this Redis flush redundant (but harmless to also run).
 - Bump the version in `docs/ARCHITECTURE.md` §2's pinned-range table when you deliberately move a
   major version, so the table stays the source of truth for what's actually running.
 - After any dependency bump, the full gate still applies before merging: `pnpm lint && pnpm
-typecheck && pnpm test && pnpm build` (this is exactly what CI runs).
+typecheck && pnpm test && pnpm build`. CI runs these plus the schema, i18n, generated-docs and migration
+  checks listed in the README's Development section.
 
 ## 6. Incident history
 

@@ -316,7 +316,7 @@ Defaults, out of the box, before any admin changes a setting:
   ticket transcripts) enforced by an automatic retention job.
 - **Export and delete** are self-serve from the dashboard's **Privacy** page — an admin can export
   everything Pavisie holds for their server as JSON, or request full deletion (guild data cascades
-  from a single `Guild` row deletion).
+  from a single `Guild` row deletion). Removing the bot does not delete the data, so request deletion first.
 - **OAuth tokens and webhook secrets are encrypted at rest** (AES-256-GCM) and only decrypted
   in-process to make the one API call that needs them.
 
@@ -364,6 +364,7 @@ Root scripts (`package.json`), run from the repo root:
 | `pnpm commands:register`       | Registers slash/context-menu commands with Discord (`DEV_GUILD_ID` if set, else global)                                                                                 |
 | `pnpm commands:export`         | Regenerates `docs/commands.json`, `docs/invite.json`, and the website's copies from the live plugin registry                                                            |
 | `pnpm docs:permissions`        | Regenerates `docs/PERMISSIONS.md` from the live plugin registry                                                                                                         |
+| `pnpm docs:openapi`            | Regenerates `docs/openapi.json` from the API routes and checks it for examples, real server URLs and secret-named response fields                                       |
 | `pnpm check:i18n`              | Verifies every plugin registers `locales/en.json` and every `t('key')`/`c.t('key')` call site resolves to a real translation (not just a fallback to the raw key)       |
 | `pnpm brand:sync`              | Copies the brand logo from `assets/brand/` into each app's `public/` (no-op if the source file is missing)                                                              |
 | `pnpm format` / `format:check` | Prettier write / check                                                                                                                                                  |
@@ -374,11 +375,13 @@ verification) plus Playwright for the dashboard's OAuth login and config flows. 
 `docs/ARCHITECTURE.md` §13 for the full testing conventions.
 
 **CI** (`.github/workflows/ci.yml`): install → generate Prisma client → validate schema → lint →
-typecheck → test → **export commands and fail if `docs/commands.json`/`docs/invite.json` are
-stale** → **export the permissions matrix and fail if `docs/PERMISSIONS.md` is stale** → run
-migrations against a real service database → build. Both freshness checks exist so the generated
-docs can never silently drift from the code that produced them — if you add or change a command or
-a plugin's permissions and forget to run the export, CI catches it, not a user reading stale docs.
+typecheck → test → check plugin i18n coverage → **export commands and fail if `docs/commands.json`,
+`docs/invite.json` or the website's copies are stale** → **export the permissions matrix and fail if
+`docs/PERMISSIONS.md` is stale** → **export the OpenAPI spec and fail if `docs/openapi.json` is
+stale** → run migrations against a real service database → build. The freshness checks exist so the
+generated docs can never silently drift from the code that produced them — if you change a command, a
+plugin's permissions or an API route and forget to run the export, CI catches it, not a user reading
+stale docs.
 
 ## Troubleshooting
 

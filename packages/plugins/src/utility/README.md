@@ -32,10 +32,15 @@ embed builder, optional translation/weather adapters, and a bot/plugin health su
 - **`/utility status`** — bot/plugin health summary, reusing the `host` service's `getPluginHealth`/`getBotStats`
   (same data `/health` in `admin` uses, presented per-plugin here).
 - **`/embed builder`** — a 5-field modal (title/description/color hex/image URL/footer) → sanitized, ephemeral
-  preview with three components: a `ChannelSelectMenu` ("send to channel", checked against the bot's permissions
-  in the chosen channel before sending), an "Edit" button (re-opens the modal pre-filled), and an "Import JSON"
-  button (a modal accepting either this plugin's flat shape or a standard Discord embed JSON object). Requires
-  Manage Messages; additionally requires `helper` staff level when `embedBuilderStaffOnly` is on (default).
+  preview with four components: a `ChannelSelectMenu` ("send to channel", checked against the bot's permissions
+  in the chosen channel before sending), an "Edit" button (re-opens the modal pre-filled), an "Import JSON"
+  button (a modal accepting either this plugin's flat shape or a standard Discord embed JSON object), and a "Save"
+  button (asks for a name, then stores the embed for this server).
+- **`/embed list|load|delete`** — manage the server's saved embeds. `load` opens the same preview, so a saved embed
+  can be edited, sent or saved again. Up to 25 per server; names are 1-32 characters, `a-z0-9` first and then also
+  `-`/`_`, and are lowercased. Saving under an existing name replaces that embed.
+- Every `/embed` subcommand requires Manage Messages, and also `helper` staff level when `embedBuilderStaffOnly` is
+  on (default).
 - **Context menu "User info"** — same embed as `/utility userinfo`, on any user.
 
 ## Sanitisation & safety
@@ -52,23 +57,26 @@ embed builder, optional translation/weather adapters, and a bot/plugin health su
 
 ## Config keys (`utility.*`, per guild)
 
-| Key                      | Type                     | Default    | Notes                                                                                                                                              |
-| ------------------------ | ------------------------ | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `afkEnabled`             | boolean                  | `true`     | Turns off both `/utility afk` and the mention-reply behavior.                                                                                      |
-| `translateDefaultTarget` | string                   | `'en'`     | Reserved for a future default-target UX; the command's `to` option is currently always required.                                                   |
-| `weatherUnits`           | `'metric' \| 'imperial'` | `'metric'` | Controls both the adapter request and the displayed units.                                                                                         |
-| `embedBuilderStaffOnly`  | boolean                  | `true`     | When on, `/embed builder` additionally requires `helper` staff level (on top of the Manage Messages Discord permission, which is always required). |
+| Key                      | Type                     | Default    | Notes                                                                                                                                      |
+| ------------------------ | ------------------------ | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `afkEnabled`             | boolean                  | `true`     | Turns off both `/utility afk` and the mention-reply behavior.                                                                              |
+| `translateDefaultTarget` | string                   | `'en'`     | Reserved for a future default-target UX; the command's `to` option is currently always required.                                           |
+| `weatherUnits`           | `'metric' \| 'imperial'` | `'metric'` | Controls both the adapter request and the displayed units.                                                                                 |
+| `embedBuilderStaffOnly`  | boolean                  | `true`     | When on, `/embed` additionally requires `helper` staff level (on top of the Manage Messages Discord permission, which is always required). |
+| `savedEmbeds`            | array                    | `[]`       | Embeds saved with the builder's Save button, max 25. See `/embed list`, `/embed load` and `/embed delete`.                                 |
 
 No dashboard page: utility is configured entirely through the plugin config drawer (auto-generated from
 `configSchema`) on `/dashboard/[guildId]/plugins` — `manifest.dashboard` is intentionally left `undefined`.
 
 ## Permissions
 
-| Permission      | Feature                            | Optional | Fallback                                                                                                                                                              |
-| --------------- | ---------------------------------- | -------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| View Channel    | every read-only command            | No       | Interaction replies go over the interaction token; nothing actually needs this, listed for completeness.                                                              |
-| Embed Links     | rich embed replies                 | Yes      | Discord may render some embeds as plain links without it.                                                                                                             |
-| Manage Messages | `/embed builder` → send to channel | No       | The command is hidden from members without it (`setDefaultMemberPermissions`); "Send to channel" also re-checks the bot's own permissions in the destination channel. |
+| Permission    | Feature                    | Optional | Fallback                                                                                                                 |
+| ------------- | -------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------ |
+| View Channel  | every read-only command    | No       | Interaction replies go over the interaction token; nothing actually needs this, listed for completeness.                 |
+| Embed Links   | rich embed replies         | Yes      | Discord may render some embeds as plain links without it.                                                                |
+| Send Messages | `/embed` → send to channel | Yes      | "Send to channel" checks the bot can view, send and embed in the chosen channel, and replies with an error if it cannot. |
+
+Manage Messages is required of the member running `/embed`, never of the bot.
 
 No privileged intents: the AFK-mention flow only reads `message.mentions`/`message.author`, which are present on
 every gateway message regardless of the Message Content intent.
@@ -81,8 +89,10 @@ every gateway message regardless of the Message Content intent.
   `/utility timestamp` in your local time.
 - `/utility translate`/`/utility weather` send only the text/location you provide to the configured third-party
   adapter — never message history — and only when an operator has configured a provider.
-- The embed builder stores nothing durably; the draft lives only in Redis (`pavisie:pending:<id>`, 10-minute TTL)
-  while you're actively editing it, and is deleted once its TTL expires.
+- An embed draft is kept only in Redis (`pavisie:pending:<id>`) and expires after 10 minutes. An embed you explicitly
+  save is stored in the server's plugin config (`savedEmbeds`) until it is replaced or deleted. As with any config
+  change, the audit log records the before and after values, so a copy of a deleted embed stays there for the audit
+  retention period (365 days by default).
 
 ## Known deviation from this task's literal instructions (documented, not a bug)
 
@@ -104,6 +114,7 @@ format.ts                       shared embed-formatting helpers (permission summ
 help-map.ts                      static top-level-command-name -> plugin id map for /help
 command-catalog.ts                 live application-command fetch + grouping for /help (see deviation note above)
 embed-payload.ts                    /embed builder sanitisation + JSON import parsing (pure, unit-tested)
+saved-embeds.ts                      saved embed schema, name rules and list helpers (pure, unit-tested)
 index.ts                             wires manifest + commands + components + events, registers locales
 adapters/
   translate/{types,deepl,libretranslate,index}.ts   TRANSLATE_PROVIDER adapter selection
@@ -113,11 +124,11 @@ commands/
   utility.ts                     /utility <subcommand...> (userinfo, serverinfo, avatar, banner, roleinfo,
                                   channelinfo, timestamp, timezone set|get|list, calculator, afk, translate,
                                   weather, status)
-  embed.ts                        /embed builder + the shared create/edit modal builder
+  embed.ts                        /embed builder|list|load|delete + the shared create/edit modal builder
   user-info-context.ts              context menu "User info"
 components/
   help.ts                        /help's plugin-picker StringSelect handler
-  embed-builder.ts                 create/edit/import modals, "send to channel" ChannelSelect, edit/import buttons
+  embed-builder.ts                 create/edit/import/save modals, "send to channel" ChannelSelect, edit/import/save buttons
 events/
   afk.ts                        messageCreate: clears the sender's AFK, notifies mentioners of AFK targets
 locales/en.json                 utility namespace strings
@@ -127,5 +138,6 @@ __tests__/
   translate-adapters.test.ts       deepl/libretranslate request shapes + error handling (mocked fetch)
   weather-adapters.test.ts          open-meteo/openweathermap request shapes + error handling (mocked fetch)
   embed-payload.test.ts             sanitisation, color parsing, JSON import (both shapes), error cases
+  saved-embeds.test.ts              saved embed schema, list helpers, /embed list|load|delete, save flow
   help-map.test.ts                   HELP_MAP coverage over allPlugins' actually-registered commands
 ```

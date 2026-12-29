@@ -51,7 +51,9 @@ plugin's config keys; `/config set <key> <value>` sets one (`guild.<field>` for 
 numbers, channel/role mentions or raw ids, comma-separated lists, `none` to clear a nullable
 field); `/config reset <key>` puts a key back to its manifest default. Both the dashboard drawer and
 `/config set` write through the same `GuildConfigStore` (Redis-cached, 300s TTL, invalidated on
-write), so a change from either surface is visible everywhere within moments.
+write), so a change from either surface is visible everywhere within moments. If Redis rejects the
+invalidation, the save still stands but returns an error (`config_cache_stale`, HTTP 503) saying it may
+take up to 5 minutes to take effect; there is no need to save again.
 
 ## 3. Plugin table
 
@@ -69,7 +71,7 @@ write), so a change from either surface is visible everywhere within moments.
 | `community`    | On                            | Message Content (auto-responders only)       | Poll/giveaway/suggestion/announcement/reminder/event defaults; tags / auto-responders (`tags.*`); sticky messages (`sticky.*`); auto-publish, auto-threads; server-stats counter channels (`statsChannels`); birthdays (`birthdays.*`) | `/dashboard/[guildId]/community`       | [`packages/plugins/src/community/README.md`](../packages/plugins/src/community/README.md)       |
 | `gamestats`    | Off (needs `STEAM_API_KEY`)   | —                                             | None yet — linking is entirely member-self-service via `/dbd link`/`/dbd unlink`, nothing to configure per guild                                                                                                                       | Config drawer only (no dedicated page) | [`packages/plugins/src/gamestats/README.md`](../packages/plugins/src/gamestats/README.md)       |
 | `economy`      | Off                           | —                                            | Currency name/symbol, daily reward range + streak bonus, give limits — virtual only, no real money                                                                                                                                     | Config drawer only (no dedicated page) | [`packages/plugins/src/economy/README.md`](../packages/plugins/src/economy/README.md)           |
-| `utility`      | On                            | —                                            | `afkEnabled`, `translateDefaultTarget`, `weatherUnits`, `embedBuilderStaffOnly` (translate/weather providers are operator env vars `TRANSLATE_PROVIDER`/`WEATHER_PROVIDER`)                                                            | Config drawer only (no dedicated page) | [`packages/plugins/src/utility/README.md`](../packages/plugins/src/utility/README.md)           |
+| `utility`      | On                            | —                                            | `afkEnabled`, `translateDefaultTarget`, `weatherUnits`, `embedBuilderStaffOnly`, `savedEmbeds` (translate/weather providers are operator env vars `TRANSLATE_PROVIDER`/`WEATHER_PROVIDER`)                                             | Config drawer only (no dedicated page) | [`packages/plugins/src/utility/README.md`](../packages/plugins/src/utility/README.md)           |
 | `media`        | Off                           | —                                            | Queue-only; with the default `MEDIA_PROVIDER=none` the `/music` commands reply that no compliant provider is configured (see ROADMAP — no playback shipped yet)                                                                         | —                                      | [`packages/plugins/src/media/README.md`](../packages/plugins/src/media/README.md)               |
 | `integrations` | Off                           | —                                            | Connections (OAuth), alert routes, inbound/outbound webhook endpoints                                                                                                                                                                  | `/dashboard/[guildId]/integrations`    | [`packages/plugins/src/integrations/README.md`](../packages/plugins/src/integrations/README.md) |
 | `ai`           | Off                           | Message Content (`/summarize`, mention chat) | Provider/model selection, per-server API key (encrypted), channel allowlist, budget, mention chat (`chat.*`: enabled, channelIds, persona, historyMessages, maxReplyChars)                                                             | `/dashboard/[guildId]/ai`              | [`packages/plugins/src/ai/README.md`](../packages/plugins/src/ai/README.md)                     |
@@ -129,7 +131,7 @@ A policy is what turns a raw message into an automatic flag. Two ways to get sta
 - **Import a starter pack**: `/enforcer policy import` offers `invites`, `mass-mentions`,
   `scam-links`, `external-links`. None of them ship a slur list — bring your own keyword list if
   you want that kind of policy (deliberate: no baked-in wordlists to argue about or maintain).
-- **Build your own**: `/enforcer policy create` takes a name, severity, and exactly one matcher
+- **Build your own**: `/enforcer policy create` takes a name, description, severity, and exactly one matcher
   (keyword/phrase/regex/link-domain/invite/mention-count/attachment-extension) per invocation —
   Discord's slash command options can't express a repeated group. A policy needing several
   matchers is easiest to finish from the dashboard's matcher-builder editor

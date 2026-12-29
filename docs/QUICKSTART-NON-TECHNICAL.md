@@ -12,7 +12,7 @@ specific error.
 | Account                                                                                          | What it's for                                                 | Cost                                                |
 | ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------- | --------------------------------------------------- |
 | **Discord Developer Portal** (discord.com/developers) — sign in with your normal Discord account | Creates the bot application itself                            | Free                                                |
-| **Railway** (railway.app) — sign in with GitHub                                                  | Hosts the bot, API, dashboard, and website, plus the database | Paid — see [What costs money](#5-what-costs-money)  |
+| **Railway** (railway.app) — sign in with GitHub                                                  | Hosts the bot, API, dashboard, and website, plus the database | Paid — see [What costs money](#8-what-costs-money-rough-numbers--check-current-pricing) |
 | **Ko-fi** (ko-fi.com) — optional, only if you want donations                                     | Your donation page; the website's Donate button links to it   | Free to sign up; check ko-fi.com for current fees   |
 | **Domain registrar** — wherever you bought `pavisie.com`                                     | Points the domain at Railway                                  | Whatever you already pay for the domain             |
 | **GitHub** — you already have this since the code lives there                                    | Railway deploys straight from your GitHub repo                | Free                                                |
@@ -123,8 +123,8 @@ Secret**. Keep them private — anyone with the bot token can control your bot.
 ## 5. How to know it worked
 
 - Visit `https://pavisie.com` — you should see the Pavisie website.
-- Visit `https://app.pavisie.com` — you should see the dashboard login page. Click **Login
-  with Discord**, approve, and you should land on a page listing your Discord servers.
+- Visit `https://pavisie.com/dashboard` — Discord should ask you to approve the sign-in. Approve, and you
+  should land on a page listing your Discord servers. (`https://app.pavisie.com` just redirects to the website.)
 - In Discord, after the bot is invited (see §6), go to a server you moderate and type `/health`.
   The bot replies only to you with a "Bot health" embed. If **Redis** and **Database** show
   "✅ OK", everything is connected.
