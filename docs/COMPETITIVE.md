@@ -53,6 +53,50 @@ from general knowledge and should be re-verified before quoting externally (mark
 | Honeypot channel                               | ❌                                                      | ❌    | ❌   | ✅       | ⚠️      | ❌      | ❌        | ❌      |
 | Per-rule log channel / custom response         | ⚠️ single log kind                                      | ❌    | 💰   | ⚠️       | ✅      | ❌      | ⚠️        | ❌      |
 
+### Automod: detailed comparison with MEE6
+
+Comparison of Pavisie's 13 automod [rule types](../packages/plugins/src/automod/README.md#rule-types) with the
+[MEE6 Moderator plugin](https://wiki.mee6.xyz/plugins/moderator) (MEE6 documentation checked on 2026-12-29).
+
+| Feature                   | Pavisie rule type or capability                                                                               | MEE6                                         | Status     |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------- | -------------------------------------------- | ---------- |
+| Bad words                 | `WORD_FILTER`: list of words and phrases supplied by the server, with whole-word and case-sensitivity options | ✅ Word and phrase filter                    | ⚠️ Partial |
+| Repeated text             | `DUPLICATE_MESSAGES`: same message repeated within a time window                                              | ✅ Repeated text                             | ✅ Covered |
+| Server invites            | `INVITE_LINKS`: allows own-server invites and listed invite codes                                             | ✅ Server invites                            | ✅ Covered |
+| External links            | `SCAM_LINKS`: known scam domains and a server-defined list of blocked domains                                 | ✅ External links                            | ⚠️ Partial |
+| Excessive caps            | `CAPS`: configurable percentage (default 70%) and minimum message length                                      | ✅ Excessive caps (default 70%)              | ✅ Covered |
+| Excessive mentions        | `MENTION_SPAM`: user mentions, with optional role mentions                                                    | ✅ Excessive mentions                        | ✅ Covered |
+| Excessive emojis          | ❌ No dedicated rule                                                                                          | ✅ Excessive emojis                          | ❌ Gap     |
+| Excessive spoilers        | ❌ No dedicated rule                                                                                          | ✅ Excessive spoilers                        | ❌ Gap     |
+| Zalgo text                | ❌ No dedicated rule                                                                                          | ✅ Zalgo                                     | ❌ Gap     |
+| Repeated characters       | `REPEATED_CHARS`: same character repeated many times in a row                                                 | Not listed separately                        | —          |
+| Message frequency         | `MESSAGE_FREQUENCY`: message count within a time window                                                       | ✅ Anti-spam                                 | ✅ Covered |
+| Custom patterns           | `REGEX_FILTER`: custom regular expression                                                                     | Not listed                                   | —          |
+| Attachments               | `ATTACHMENTS`: blocked file extensions and attachment count                                                   | Not listed                                   | —          |
+| NSFW-channel enforcement  | `NSFW_ENFORCEMENT`: configured keywords restricted to NSFW channels                                           | Not listed                                   | —          |
+| New accounts              | `ACCOUNT_AGE`: minimum account age when a member joins                                                        | Not listed                                   | —          |
+| Raid detection            | `RAID_DETECTION`: burst of member joins                                                                       | Not listed                                   | —          |
+| Role and channel scope    | Exemptions for roles, channels and users; staff exemption                                                     | ✅ Both exclusion and include-only settings  | ⚠️ Partial |
+| Actions                   | Warn, delete, timeout, quarantine, alert staff or log only; several actions per rule                          | ✅ Delete message, warn member, or both      | ✅ Covered |
+| Warning escalation ladder | Automod warnings use the moderation plugin's configurable escalation ladder                                   | ✅ Actions based on warning counts over time | ✅ Covered |
+
+**Additional Pavisie capabilities.** Beyond the rule types above, Pavisie offers server-wide and per-rule dry run,
+rule testing against sample text, per-rule cooldowns and priority, re-checking edited messages, and a review queue
+where moderators can confirm a violation or mark it as a false positive.
+
+**Next follow-ups within existing rule types.**
+
+1. **External links (`SCAM_LINKS`).** Add an optional mode that flags all external links except the rule's trusted
+   domains.
+2. **Include-only channels and roles (shared rule scope).** Allow each rule to apply only to selected channels or
+   roles, in addition to the existing exemptions.
+3. **Word filter (`WORD_FILTER`).** Add an optional starter word list and an option to check text in embeds.
+
+**Later work requiring new rule types.** Dedicated filters for excessive emojis, excessive spoilers and Zalgo text
+are planned as later work, since each would need a new rule type.
+
+**Out of scope.** Changes to the warning escalation ladder are out of scope for the next follow-up.
+
 ### Logging
 
 | Feature                                | Pavisie                                                | MEE6     | Dyno   | Carl-bot | Wick | ProBot† | Sapphire† | Arcane† |
