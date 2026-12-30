@@ -72,7 +72,16 @@ async function settleVoiceSession(
   await ctx.prisma.levelProfile.update({ where: { id: profile.id }, data: { level: newLevel } });
   const member = await fetchMemberSafe(guild, userId);
   const config = await ctx.getConfig<EngagementConfig>(guildId);
-  await applyLevelUp({ ctx, guild, member, guildId, userId, newLevel, config: config.leveling });
+  await applyLevelUp({
+    ctx,
+    guild,
+    member,
+    guildId,
+    userId,
+    newLevel,
+    config: config.leveling,
+    sourceChannelId: subject.channelId,
+  });
 }
 
 /**
