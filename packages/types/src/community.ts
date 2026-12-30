@@ -75,8 +75,20 @@ export interface SuggestionDto {
   updatedAt: string;
 }
 
+/** The optional embed of a scheduled announcement — same flat shape as `/embed builder`'s payload. */
+export interface AnnouncementEmbedDto {
+  title?: string;
+  description?: string;
+  colorHex?: string;
+  imageUrl?: string;
+  footer?: string;
+}
+
 export interface AnnouncementContentDto {
+  /** Empty when the announcement is embed-only. */
   content: string;
+  /** `null` when there is no embed, or only a color (the bot sends no embed for that). */
+  embed: AnnouncementEmbedDto | null;
 }
 
 export interface AnnouncementDto {
