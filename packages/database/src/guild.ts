@@ -1,7 +1,7 @@
-import { Prisma, type Guild, type PrismaClient } from '@prisma/client';
+import type { Guild, PrismaClient } from '@prisma/client';
 
+import { withNumberRetry } from './numbering';
 import { defaultRetentionPolicy } from './retention';
-import { inTurn } from './turns';
 
 /** Terse `{ guildId }` where-clause fragment for tenant-scoped queries, e.g. `prisma.ticket.findMany({ where: withGuild(guildId) })`. */
 export function withGuild(guildId: string): { guildId: string } {
@@ -85,40 +85,18 @@ export async function nextCaseNumber(prisma: PrismaClient, guildId: string): Pro
   });
 }
 
-const CASE_NUMBER_MAX_ATTEMPTS = 3;
-
 /**
- * Fetches the next case number and calls `create(caseNumber)`, retrying up to
- * `CASE_NUMBER_MAX_ATTEMPTS` times if `create` throws a Prisma unique-constraint
- * violation (P2002) on `[guildId, caseNumber]` — see `nextCaseNumber`'s race-window
- * note. `create` is expected to insert a ModerationCase row using the given number.
- *
- * Calls for the same guild run one at a time within this process. Otherwise a burst (a
- * raid, a mass ban) all reads the same number, one wins each round, and most of the rest
- * run out of attempts and lose their case. The retry covers other processes, e.g. the old
- * and new bot overlapping during a deploy, and a queue that `inTurn` gave up on as stalled.
+ * Fetches the next case number and calls `create(caseNumber)`, retrying when the number
+ * was taken in the meantime (see `nextCaseNumber`'s race-window note). `create` is expected
+ * to insert a ModerationCase row using the given number. Calls for the same guild take
+ * turns, so a burst (a raid, a mass ban) keeps every case; see `withNumberRetry`.
  */
 export function withNextCaseNumber<T>(
   prisma: PrismaClient,
   guildId: string,
   create: (caseNumber: number) => Promise<T>,
 ): Promise<T> {
-  return inTurn(`case:${guildId}`, async () => {
-    let lastError: unknown;
-    for (let attempt = 0; attempt < CASE_NUMBER_MAX_ATTEMPTS; attempt++) {
-      const caseNumber = await nextCaseNumber(prisma, guildId);
-      try {
-        return await create(caseNumber);
-      } catch (err) {
-        lastError = err;
-        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
-          continue;
-        }
-        throw err;
-      }
-    }
-    throw lastError;
-  });
+  return withNumberRetry(`case:${guildId}`, async () => create(await nextCaseNumber(prisma, guildId)));
 }
 
 /**

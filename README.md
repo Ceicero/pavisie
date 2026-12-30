@@ -371,8 +371,10 @@ Root scripts (`package.json`), run from the repo root:
 
 **Tests**: Vitest per package, focused on logic that doesn't need a live Discord gateway
 (permission checks, automod rule evaluators, moderation hierarchy, encryption, signature
-verification) plus Playwright for the dashboard's OAuth login and config flows. See
-`docs/ARCHITECTURE.md` §13 for the full testing conventions.
+verification) plus Playwright for the dashboard's OAuth login and config flows. A few suites need a
+real Postgres and are skipped locally unless you set `TEST_DATABASE_URL` to a server where the role may
+create databases; each one uses its own temporary database. See `docs/ARCHITECTURE.md` §13 for the full
+testing conventions.
 
 **CI** (`.github/workflows/ci.yml`): install → generate Prisma client → validate schema → lint →
 typecheck → test → check plugin i18n coverage → **export commands and fail if `docs/commands.json`,
