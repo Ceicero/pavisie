@@ -1,7 +1,7 @@
 import RedisMock from 'ioredis-mock';
 import type Redis from 'ioredis';
 import pino from 'pino';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ensureGuild } from '@pavisie/database';
 import { createTestDatabase, testDatabaseUrl, type TestDatabase } from '@pavisie/database/testing';
 import { buildApp } from '../src/app';
@@ -89,5 +89,23 @@ describe.skipIf(!testDatabaseUrl)('community tag writes on a real Postgres', () 
     expect(results.map((res) => res.statusCode).sort()).toEqual([201, 409, 409, 409, 409]);
     expect(await db.prisma.tag.count()).toBe(1);
     expect(await db.prisma.auditLog.count()).toBe(1);
+  });
+
+  it('maps a name clash that only the unique constraint catches to 409, and audits nothing', async () => {
+    await seedTag();
+    const other = await db.prisma.tag.create({
+      data: { guildId: GUILD_ID, name: 'lfg', content: 'old', createdBy: USER_ID },
+    });
+    // The route's own lookup misses, as it does when another request takes the name right after it.
+    const lookup = vi.spyOn(db.prisma.tag, 'findUnique').mockResolvedValue(null);
+    try {
+      const body = { name: 'rules', content: 'new' };
+      expect((await send('POST', '', body)).statusCode).toBe(409);
+      expect((await send('PUT', other.id, body)).statusCode).toBe(409);
+      expect(lookup).toHaveBeenCalledTimes(2);
+    } finally {
+      lookup.mockRestore();
+    }
+    expect(await db.prisma.auditLog.count()).toBe(0);
   });
 });
