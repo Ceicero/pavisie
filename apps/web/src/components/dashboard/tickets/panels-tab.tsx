@@ -67,7 +67,8 @@ export function TicketsPanelsTab({ guildId }: TicketsPanelsTabProps) {
     });
   }
 
-  if (error) return <ErrorState error={error} onRetry={() => refetch()} />;
+  // A failed background refetch keeps the cached panels; only show the error when nothing is loaded.
+  if (error && !panels) return <ErrorState error={error} onRetry={() => refetch()} />;
 
   return (
     <div className="space-y-4">
