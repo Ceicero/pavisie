@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { redisKey } from '@pavisie/core';
 import { buildTestApp, loginAs, seedUserGuilds } from './helpers/build-test-app';
 import { pluginConfigFake } from './helpers/plugin-config-fake';
@@ -1010,5 +1010,178 @@ describe('community birthdays', () => {
     });
     expect(res.statusCode).toBe(404);
     await app.close();
+  });
+});
+
+describe('community dashboard writes are audited in one transaction', () => {
+  const tagRow = {
+    id: 'tag1',
+    guildId: GUILD_ID,
+    name: 'rules',
+    content: 'Read the rules',
+    embed: null,
+    triggerMode: 'NONE',
+    trigger: null,
+    triggerChannelIds: [],
+    staffOnly: false,
+    uses: 0,
+    createdBy: USER_ID,
+    updatedBy: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
+  const suggestionRow = {
+    id: 's1',
+    guildId: GUILD_ID,
+    status: 'PENDING',
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
+  const announcementRow = {
+    id: 'ann1',
+    guildId: GUILD_ID,
+    content: { content: 'Hi' },
+    cron: null,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+  };
+  const stickyRow = { id: 'st1', guildId: GUILD_ID, channelId: 'c1', content: 'Hi', cooldownSeconds: 10 };
+  const tagBody = { name: 'rules', content: 'Read the rules' };
+
+  const cases = [
+    {
+      name: 'suggestion status',
+      method: 'PATCH',
+      path: 'suggestions/s1',
+      payload: { status: 'APPROVED' },
+      write: 'suggestion.update',
+      status: 200,
+    },
+    {
+      name: 'announcement cancel',
+      method: 'POST',
+      path: 'announcements/ann1/cancel',
+      payload: undefined,
+      write: 'scheduledAnnouncement.update',
+      status: 200,
+    },
+    { name: 'tag create', method: 'POST', path: 'tags', payload: tagBody, write: 'tag.create', status: 201 },
+    {
+      name: 'tag update',
+      method: 'PUT',
+      path: 'tags/tag1',
+      payload: tagBody,
+      write: 'tag.update',
+      status: 200,
+    },
+    {
+      name: 'tag delete',
+      method: 'DELETE',
+      path: 'tags/tag1',
+      payload: undefined,
+      write: 'tag.delete',
+      status: 204,
+    },
+    {
+      name: 'sticky delete',
+      method: 'DELETE',
+      path: 'stickies/st1',
+      payload: undefined,
+      write: 'stickyMessage.delete',
+      status: 204,
+    },
+    {
+      name: 'birthday delete',
+      method: 'DELETE',
+      path: 'birthdays/333333333333333333',
+      payload: undefined,
+      write: 'birthday.deleteMany',
+      status: 204,
+    },
+  ] as const;
+
+  async function setup(c: (typeof cases)[number], auditFails = false) {
+    const built = await authedApp({
+      suggestion: { findFirst: async () => suggestionRow, update: async () => suggestionRow },
+      scheduledAnnouncement: { findFirst: async () => announcementRow, update: async () => announcementRow },
+      tag: {
+        findFirst: async () => tagRow,
+        create: async () => tagRow,
+        update: async () => tagRow,
+        delete: async () => tagRow,
+      },
+      stickyMessage: { findFirst: async () => stickyRow, delete: async () => stickyRow },
+      birthday: { deleteMany: async () => ({ count: 1 }) },
+      ...(auditFails && {
+        auditLog: {
+          create: async () => {
+            throw new Error('audit write failed');
+          },
+        },
+      }),
+    });
+    const send = () =>
+      built.app.inject({
+        method: c.method,
+        url: `/guilds/${GUILD_ID}/community/${c.path}`,
+        headers: built.mutHeaders,
+        ...(c.payload ? { payload: c.payload } : {}),
+      });
+    const flow = () =>
+      built.prismaCalls
+        .filter((call) => [c.write, 'auditLog.create'].includes(`${call.model}.${call.method}`))
+        .map((call) => `${call.model}.${call.method}:${call.inTransaction === true}`);
+    return { ...built, send, flow };
+  }
+
+  // The stub doesn't emulate rollback. These show both writes use the transaction client and that an audit
+  // failure reaches the transaction instead of being swallowed; undoing the first write is then Postgres's job.
+  it.each(cases)('$name writes then audits on the transaction client', async (c) => {
+    const { app, send, flow } = await setup(c);
+    expect((await send()).statusCode).toBe(c.status);
+    expect(flow()).toEqual([`${c.write}:true`, 'auditLog.create:true']);
+    await app.close();
+  });
+
+  it.each(cases)('$name answers 500 when the audit write fails', async (c) => {
+    const { app, send, flow } = await setup(c, true);
+    expect((await send()).statusCode).toBe(500);
+    expect(flow()).toEqual([`${c.write}:true`, 'auditLog.create:true']);
+    await app.close();
+  });
+
+  const cached = cases.filter((c) => c.path.startsWith('tags') || c.path.startsWith('stickies'));
+
+  it.each(cached)('$name still succeeds when Redis rejects the cache clear', async (c) => {
+    const { app, redis, send } = await setup(c);
+    const del = vi.spyOn(redis, 'del').mockRejectedValue(new Error('redis unavailable'));
+    try {
+      expect((await send()).statusCode).toBe(c.status);
+      expect(del).toHaveBeenCalledTimes(1);
+    } finally {
+      del.mockRestore();
+      await app.close();
+    }
+  });
+
+  it('tag delete answers instead of hanging when Redis stalls on the cache clear', async () => {
+    const { app, redis, send } = await setup(cases.find((c) => c.name === 'tag delete')!);
+    let stalled = () => {};
+    const reachedRedis = new Promise<void>((resolve) => (stalled = resolve));
+    const del = vi.spyOn(redis, 'del').mockImplementation(() => {
+      stalled();
+      return new Promise<number>(() => {});
+    });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const pending = send().then((res) => res.statusCode);
+      await reachedRedis;
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(await pending).toBe(204);
+    } finally {
+      vi.useRealTimers();
+      del.mockRestore();
+      await app.close();
+    }
   });
 });

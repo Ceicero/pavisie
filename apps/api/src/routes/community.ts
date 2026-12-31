@@ -29,6 +29,7 @@ import {
   toSuggestionDto,
   toTagDto,
 } from '../lib/community/dto';
+import { clearCacheAfterSave } from '../lib/community/cache';
 import { cancelAnnouncementJob } from '../lib/community/queue';
 import { tagBodySchema, tagTriggersCacheKey, type TagBody } from '../lib/community/tag-schemas';
 import { writeDashboardAudit } from '../lib/audit';
@@ -247,19 +248,21 @@ export default async function communityRoutes(app: ZodFastifyInstance): Promise<
       });
       if (!existing) throw new NotFoundError('Suggestion not found.');
 
-      const updated = await app.prisma.suggestion.update({
-        where: { id: suggestionId },
-        data: { status: request.body.status, staffNote: request.body.staffNote },
-      });
-
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: 'community.suggestion.status',
-        targetType: 'suggestion',
-        targetId: suggestionId,
-        before: { status: existing.status },
-        after: { status: updated.status },
+      const updated = await app.prisma.$transaction(async (tx) => {
+        const row = await tx.suggestion.update({
+          where: { id: suggestionId },
+          data: { status: request.body.status, staffNote: request.body.staffNote },
+        });
+        await writeDashboardAudit(tx, {
+          guildId,
+          actorId: session.userId,
+          action: 'community.suggestion.status',
+          targetType: 'suggestion',
+          targetId: suggestionId,
+          before: { status: existing.status },
+          after: { status: row.status },
+        });
+        return row;
       });
 
       // The bot's `community:suggestion-sync` job (runs every minute) picks this DB change up and reflects it
@@ -304,19 +307,21 @@ export default async function communityRoutes(app: ZodFastifyInstance): Promise<
       });
       if (!existing) throw new NotFoundError('Scheduled announcement not found.');
 
-      const updated = await app.prisma.scheduledAnnouncement.update({
-        where: { id: announcementId },
-        data: { enabled: false },
+      const updated = await app.prisma.$transaction(async (tx) => {
+        const row = await tx.scheduledAnnouncement.update({
+          where: { id: announcementId },
+          data: { enabled: false },
+        });
+        await writeDashboardAudit(tx, {
+          guildId,
+          actorId: session.userId,
+          action: 'community.announcement.cancel',
+          targetType: 'scheduled_announcement',
+          targetId: announcementId,
+        });
+        return row;
       });
       await cancelAnnouncementJob(app.redis, announcementId, existing.cron);
-
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: 'community.announcement.cancel',
-        targetType: 'scheduled_announcement',
-        targetId: announcementId,
-      });
 
       return toAnnouncementDto(updated);
     },
@@ -407,23 +412,26 @@ export default async function communityRoutes(app: ZodFastifyInstance): Promise<
       // `claimEventOnce`).
       let row;
       try {
-        row = await app.prisma.tag.create({
-          data: { guildId, ...tagDataFromBody(body), createdBy: session.userId },
+        row = await app.prisma.$transaction(async (tx) => {
+          const created = await tx.tag.create({
+            data: { guildId, ...tagDataFromBody(body), createdBy: session.userId },
+          });
+          await writeDashboardAudit(tx, {
+            guildId,
+            actorId: session.userId,
+            action: AuditAction.CommunityTagCreate,
+            targetType: 'tag',
+            targetId: created.id,
+            after: tagAuditSnapshot(created),
+          });
+          return created;
         });
       } catch (err) {
         if (isUniqueViolation(err)) throw tagExistsError(body.name);
         throw err;
       }
 
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: AuditAction.CommunityTagCreate,
-        targetType: 'tag',
-        targetId: row.id,
-        after: tagAuditSnapshot(row),
-      });
-      await app.redis.del(tagTriggersCacheKey(guildId));
+      await clearCacheAfterSave(app.redis, tagTriggersCacheKey(guildId), request.log);
 
       reply.status(201);
       return toTagDto(row);
@@ -454,25 +462,28 @@ export default async function communityRoutes(app: ZodFastifyInstance): Promise<
       // constraint on the write itself is the real guard.
       let updated;
       try {
-        updated = await app.prisma.tag.update({
-          where: { id: existing.id },
-          data: { ...tagDataFromBody(body), updatedBy: session.userId },
+        updated = await app.prisma.$transaction(async (tx) => {
+          const row = await tx.tag.update({
+            where: { id: existing.id },
+            data: { ...tagDataFromBody(body), updatedBy: session.userId },
+          });
+          await writeDashboardAudit(tx, {
+            guildId,
+            actorId: session.userId,
+            action: AuditAction.CommunityTagUpdate,
+            targetType: 'tag',
+            targetId: existing.id,
+            before: tagAuditSnapshot(existing),
+            after: tagAuditSnapshot(row),
+          });
+          return row;
         });
       } catch (err) {
         if (isUniqueViolation(err)) throw tagExistsError(body.name);
         throw err;
       }
 
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: AuditAction.CommunityTagUpdate,
-        targetType: 'tag',
-        targetId: existing.id,
-        before: tagAuditSnapshot(existing),
-        after: tagAuditSnapshot(updated),
-      });
-      await app.redis.del(tagTriggersCacheKey(guildId));
+      await clearCacheAfterSave(app.redis, tagTriggersCacheKey(guildId), request.log);
 
       return toTagDto(updated);
     },
@@ -489,17 +500,18 @@ export default async function communityRoutes(app: ZodFastifyInstance): Promise<
       const existing = await app.prisma.tag.findFirst({ where: { id: tagId, guildId } });
       if (!existing) throw new NotFoundError('Tag not found.');
 
-      await app.prisma.tag.delete({ where: { id: existing.id } });
-
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: AuditAction.CommunityTagDelete,
-        targetType: 'tag',
-        targetId: existing.id,
-        before: { ...tagAuditSnapshot(existing), uses: existing.uses },
+      await app.prisma.$transaction(async (tx) => {
+        await tx.tag.delete({ where: { id: existing.id } });
+        await writeDashboardAudit(tx, {
+          guildId,
+          actorId: session.userId,
+          action: AuditAction.CommunityTagDelete,
+          targetType: 'tag',
+          targetId: existing.id,
+          before: { ...tagAuditSnapshot(existing), uses: existing.uses },
+        });
       });
-      await app.redis.del(tagTriggersCacheKey(guildId));
+      await clearCacheAfterSave(app.redis, tagTriggersCacheKey(guildId), request.log);
 
       reply.status(204);
       return null;
@@ -533,24 +545,25 @@ export default async function communityRoutes(app: ZodFastifyInstance): Promise<
       const existing = await app.prisma.stickyMessage.findFirst({ where: { id: stickyId, guildId } });
       if (!existing) throw new NotFoundError('Sticky message not found.');
 
-      await app.prisma.stickyMessage.delete({ where: { id: stickyId } });
+      await app.prisma.$transaction(async (tx) => {
+        await tx.stickyMessage.delete({ where: { id: stickyId } });
+        await writeDashboardAudit(tx, {
+          guildId,
+          actorId: session.userId,
+          action: AuditAction.CommunityStickyRemove,
+          targetType: 'sticky_message',
+          targetId: stickyId,
+          before: {
+            channelId: existing.channelId,
+            content: existing.content,
+            cooldownSeconds: existing.cooldownSeconds,
+          },
+        });
+      });
       // The bot's messageCreate handler consults this cached channel set before any DB read — drop it so the
       // channel stops re-posting right away. The bot's last posted copy stays in Discord (the API has no
       // gateway); staff delete it there or run `/sticky remove`.
-      await app.redis.del(stickyChannelsKey(guildId));
-
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: AuditAction.CommunityStickyRemove,
-        targetType: 'sticky_message',
-        targetId: stickyId,
-        before: {
-          channelId: existing.channelId,
-          content: existing.content,
-          cooldownSeconds: existing.cooldownSeconds,
-        },
-      });
+      await clearCacheAfterSave(app.redis, stickyChannelsKey(guildId), request.log);
       reply.status(204);
       return null;
     },
@@ -626,15 +639,17 @@ export default async function communityRoutes(app: ZodFastifyInstance): Promise<
       const guildId = request.guildId!;
       const session = request.session!;
       const { userId } = request.params as { userId: string };
-      const result = await app.prisma.birthday.deleteMany({ where: { guildId, userId } });
-      if (result.count === 0) throw new NotFoundError('No birthday is set for that member.');
-      // Audited with the target user id only — never the date itself.
-      await writeDashboardAudit(app.prisma, {
-        guildId,
-        actorId: session.userId,
-        action: AuditAction.CommunityBirthdayRemove,
-        targetType: 'birthday',
-        targetId: userId,
+      await app.prisma.$transaction(async (tx) => {
+        const result = await tx.birthday.deleteMany({ where: { guildId, userId } });
+        if (result.count === 0) throw new NotFoundError('No birthday is set for that member.');
+        // Audited with the target user id only — never the date itself.
+        await writeDashboardAudit(tx, {
+          guildId,
+          actorId: session.userId,
+          action: AuditAction.CommunityBirthdayRemove,
+          targetType: 'birthday',
+          targetId: userId,
+        });
       });
       reply.status(204);
     },

@@ -25,7 +25,8 @@ function communityQueue(redis: Redis, jobName: string): Queue {
   return queue;
 }
 
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
+/** Resolves with `undefined` if `promise` rejects or hasn't settled within `ms`. Never rejects. */
+export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
   return new Promise((resolve) => {
     const timer = setTimeout(() => resolve(undefined), ms);
     promise.then(
