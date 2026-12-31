@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import type { VoiceState } from 'discord.js';
+import { describe, expect, it, vi } from 'vitest';
+import { ChannelType, type VoiceState } from 'discord.js';
 import { redisKey } from '@pavisie/core';
 import { createTestContext } from '../../sdk/testing';
 import { voiceStateUpdateHandler } from '../events/voice-state-update';
@@ -7,8 +7,8 @@ import { configSchema } from '../manifest';
 import { hasVoiceSession } from '../service';
 
 // ioredis-mock shares its keyspace across instances. Every case here uses its own guild id (and a
-// distinct 2026-11-13 suffix) and never flushall, so a voice session key cannot collide with or wipe
-// another test. Session clocks are rewound by a different whole-minute offset per case.
+// distinct 2026-11-13 or 20261230 suffix) and never flushall, so a voice session key cannot collide
+// with or wipe another test. Session clocks are rewound by a different whole-minute offset per case.
 
 const VOICE_XP_PER_MINUTE = 5;
 
@@ -361,5 +361,202 @@ describe('engagement voice XP no-XP guards', () => {
     expect(await hasVoiceSession(redis, guildId, memberA.id)).toBe(true);
     expect(await hasVoiceSession(redis, guildId, memberB.id)).toBe(true);
     expect(await hasVoiceSession(redis, guildId, memberD.id)).toBe(false);
+  });
+});
+
+// Default leveling.levelUpChannel is 'current'. Voice XP is settled with the channel the minutes
+// were earned in, so a level-up under that default has to announce in that voice channel.
+const LEVEL_UP_MINUTES = 20;
+const LEVEL_UP_SUFFIX = '20261230';
+
+interface AnnounceChannelFake extends ChannelFake {
+  type: ChannelType.GuildVoice;
+  isTextBased: () => boolean;
+  permissionsFor: () => { has: () => boolean };
+  send: ReturnType<typeof vi.fn>;
+}
+
+interface AnnounceGuildFake {
+  id: string;
+  channels: {
+    cache: Map<string, AnnounceChannelFake>;
+    fetch: (id: string) => Promise<AnnounceChannelFake | null>;
+  };
+  members: {
+    me: { id: string };
+    fetch: (userId: string) => Promise<MemberFake>;
+  };
+}
+
+function buildAnnounceChannel(id: string, members: MemberFake[]): AnnounceChannelFake {
+  return {
+    ...buildChannel(id, members),
+    type: ChannelType.GuildVoice,
+    isTextBased: () => true,
+    permissionsFor: () => ({ has: () => true }),
+    send: vi.fn(async () => undefined),
+  };
+}
+
+function buildAnnounceGuild(id: string, channels: AnnounceChannelFake[]): AnnounceGuildFake {
+  const cache = new Map(channels.map((channel) => [channel.id, channel]));
+  const membersById = new Map<string, MemberFake>();
+  for (const channel of channels) {
+    for (const member of channel.members.values()) membersById.set(member.id, member);
+  }
+  return {
+    id,
+    channels: {
+      cache,
+      fetch: async (channelId: string) => cache.get(channelId) ?? null,
+    },
+    members: {
+      me: { id: `bot-${id}` },
+      fetch: async (userId: string) => {
+        const member = membersById.get(userId);
+        if (!member) throw new Error(`unknown member ${userId}`);
+        return member;
+      },
+    },
+  };
+}
+
+function announceVoiceState(
+  guild: AnnounceGuildFake,
+  member: MemberFake,
+  channelId: string | null,
+): VoiceState {
+  const channel = channelId ? (guild.channels.cache.get(channelId) ?? null) : null;
+  return {
+    id: member.id,
+    channelId,
+    guild,
+    member,
+    channel,
+  } as unknown as VoiceState;
+}
+
+function buildAnnounceContext(guildId: string) {
+  const cfg = configSchema.parse({
+    leveling: { voiceXpPerMinute: VOICE_XP_PER_MINUTE, levelUpChannel: 'current' },
+  });
+  return createTestContext({
+    config: cfg,
+    prismaOverrides: {
+      levelProfile: {
+        upsert: async (args: unknown) => {
+          const create = (args as { create?: { userId?: string; xp?: number; voiceMinutes?: number } })
+            .create;
+          return {
+            id: `profile-${create?.userId ?? 'unknown'}`,
+            guildId,
+            userId: create?.userId ?? 'unknown',
+            xp: create?.xp ?? 0,
+            level: 0,
+            voiceMinutes: create?.voiceMinutes ?? 0,
+          };
+        },
+        update: async () => ({ id: 'profile-updated', guildId, level: 1 }),
+      },
+      levelReward: {
+        findMany: async () => [],
+      },
+    },
+  });
+}
+
+function expectLevelUpAnnounced(channel: AnnounceChannelFake, userId: string) {
+  expect(channel.send).toHaveBeenCalledTimes(1);
+  expect(channel.send).toHaveBeenCalledWith({
+    content: expect.stringMatching(new RegExp(`<@${userId}>.*level 1|level 1.*<@${userId}>`)),
+  });
+}
+
+describe('engagement voice XP level-up announcements', () => {
+  it('announces a voice level-up in the channel the member left', async () => {
+    const guildId = `g-voice-levelup-leave-${LEVEL_UP_SUFFIX}`;
+    const channelId = `voice-levelup-leave-${LEVEL_UP_SUFFIX}`;
+    const memberA = buildMember(`user-voice-levelup-leave-a-${LEVEL_UP_SUFFIX}`);
+    const memberB = buildMember(`user-voice-levelup-leave-b-${LEVEL_UP_SUFFIX}`);
+    const channel = buildAnnounceChannel(channelId, [memberA, memberB]);
+    const guild = buildAnnounceGuild(guildId, [channel]);
+    const { ctx, redis } = buildAnnounceContext(guildId);
+
+    await voiceStateUpdateHandler.handler(
+      ctx,
+      announceVoiceState(guild, memberA, null),
+      announceVoiceState(guild, memberA, channelId),
+    );
+    expect(await hasVoiceSession(redis, guildId, memberA.id)).toBe(true);
+
+    await rewindSession(redis, guildId, memberA.id, LEVEL_UP_MINUTES);
+    channel.members.delete(memberA.id);
+    await voiceStateUpdateHandler.handler(
+      ctx,
+      announceVoiceState(guild, memberA, channelId),
+      announceVoiceState(guild, memberA, null),
+    );
+
+    expectLevelUpAnnounced(channel, memberA.id);
+  });
+
+  it('announces a voice level-up in the same channel when a mute settles the session', async () => {
+    const guildId = `g-voice-levelup-mute-${LEVEL_UP_SUFFIX}`;
+    const channelId = `voice-levelup-mute-${LEVEL_UP_SUFFIX}`;
+    const memberA = buildMember(`user-voice-levelup-mute-a-${LEVEL_UP_SUFFIX}`);
+    const memberB = buildMember(`user-voice-levelup-mute-b-${LEVEL_UP_SUFFIX}`);
+    const channel = buildAnnounceChannel(channelId, [memberA, memberB]);
+    const guild = buildAnnounceGuild(guildId, [channel]);
+    const { ctx, redis } = buildAnnounceContext(guildId);
+
+    await voiceStateUpdateHandler.handler(
+      ctx,
+      announceVoiceState(guild, memberA, null),
+      announceVoiceState(guild, memberA, channelId),
+    );
+    expect(await hasVoiceSession(redis, guildId, memberA.id)).toBe(true);
+
+    await rewindSession(redis, guildId, memberA.id, LEVEL_UP_MINUTES);
+    memberA.voice.selfMute = true;
+    await voiceStateUpdateHandler.handler(
+      ctx,
+      announceVoiceState(guild, memberA, channelId),
+      announceVoiceState(guild, memberA, channelId),
+    );
+
+    expectLevelUpAnnounced(channel, memberA.id);
+  });
+
+  it('announces a voice level-up in the channel the minutes were earned in after a move', async () => {
+    const guildId = `g-voice-levelup-move-${LEVEL_UP_SUFFIX}`;
+    const channelAId = `voice-levelup-move-a-${LEVEL_UP_SUFFIX}`;
+    const channelBId = `voice-levelup-move-b-${LEVEL_UP_SUFFIX}`;
+    const memberA = buildMember(`user-voice-levelup-move-a-${LEVEL_UP_SUFFIX}`);
+    const memberB = buildMember(`user-voice-levelup-move-b-${LEVEL_UP_SUFFIX}`);
+    const memberC = buildMember(`user-voice-levelup-move-c-${LEVEL_UP_SUFFIX}`);
+    const memberD = buildMember(`user-voice-levelup-move-d-${LEVEL_UP_SUFFIX}`);
+    const channelA = buildAnnounceChannel(channelAId, [memberA, memberB]);
+    const channelB = buildAnnounceChannel(channelBId, [memberC, memberD]);
+    const guild = buildAnnounceGuild(guildId, [channelA, channelB]);
+    const { ctx, redis } = buildAnnounceContext(guildId);
+
+    await voiceStateUpdateHandler.handler(
+      ctx,
+      announceVoiceState(guild, memberA, null),
+      announceVoiceState(guild, memberA, channelAId),
+    );
+    expect(await hasVoiceSession(redis, guildId, memberA.id)).toBe(true);
+
+    await rewindSession(redis, guildId, memberA.id, LEVEL_UP_MINUTES);
+    channelA.members.delete(memberA.id);
+    channelB.members.set(memberA.id, memberA);
+    await voiceStateUpdateHandler.handler(
+      ctx,
+      announceVoiceState(guild, memberA, channelAId),
+      announceVoiceState(guild, memberA, channelBId),
+    );
+
+    expectLevelUpAnnounced(channelA, memberA.id);
+    expect(channelB.send).not.toHaveBeenCalled();
   });
 });
