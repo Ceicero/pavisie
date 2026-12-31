@@ -161,12 +161,63 @@ describe('community announcements', () => {
     await app.close();
   });
 
+  it('lists the stored embed of an announcement, and null when there is nothing to show', async () => {
+    const base = {
+      guildId: GUILD_ID,
+      channelId: 'c1',
+      cron: '0 12 * * *',
+      runAt: null,
+      enabled: true,
+      lastRunAt: null,
+      createdBy: 'staff1',
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+    const embed = {
+      title: 'Patch day',
+      description: 'New season is live',
+      colorHex: '#5865F2',
+      imageUrl: 'https://example.com/a.png',
+      footer: 'The team',
+    };
+    // `/announce schedule` stores an embed-only announcement without a `content` key.
+    const rows = [
+      { ...base, id: 'embed-only', content: { embed } },
+      { ...base, id: 'both', content: { content: 'Hello!', embed: { title: 'Patch day' } } },
+      { ...base, id: 'text-only', content: { content: 'Hello!' } },
+      { ...base, id: 'color-only', content: { content: 'Hello!', embed: { colorHex: '#5865F2' } } },
+      { ...base, id: 'malformed', content: { content: 'Hello!', embed: { title: 42, footer: 'Kept' } } },
+      { ...base, id: 'null-content', content: null },
+    ];
+    const { app, cookieHeader } = await authedApp({ scheduledAnnouncement: { findMany: async () => rows } });
+
+    const res = await app.inject({
+      method: 'GET',
+      url: `/guilds/${GUILD_ID}/community/announcements`,
+      headers: { cookie: cookieHeader },
+    });
+    expect(res.statusCode).toBe(200);
+    const byId = Object.fromEntries(
+      (res.json().items as { id: string; content: unknown }[]).map((item) => [item.id, item.content]),
+    );
+    expect(byId).toEqual({
+      'embed-only': { content: '', embed },
+      both: { content: 'Hello!', embed: { title: 'Patch day' } },
+      'text-only': { content: 'Hello!', embed: null },
+      'color-only': { content: 'Hello!', embed: null },
+      malformed: { content: 'Hello!', embed: { footer: 'Kept' } },
+      'null-content': { content: '', embed: null },
+    });
+
+    await app.close();
+  });
+
   it('cancels an announcement: disables it and returns the updated DTO', async () => {
     const existing = { id: 'ann1', guildId: GUILD_ID, cron: null };
     const updated = {
       ...existing,
       channelId: 'c1',
-      content: { content: 'Hi' },
+      content: { content: 'Hi', embed: { title: 'Patch day' } },
       runAt: new Date(),
       enabled: false,
       lastRunAt: null,
@@ -184,7 +235,11 @@ describe('community announcements', () => {
       headers: mutHeaders,
     });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toMatchObject({ id: 'ann1', enabled: false });
+    expect(res.json()).toMatchObject({
+      id: 'ann1',
+      enabled: false,
+      content: { content: 'Hi', embed: { title: 'Patch day' } },
+    });
 
     await app.close();
   }, 10_000);
@@ -790,8 +845,7 @@ describe('community channel-automation stats', () => {
   });
 
   it("reads the plugin's Redis daily counter", async () => {
-    const { autoPublishCountKey, utcDayKey } =
-      await import('@pavisie/plugins/community/channel-automations');
+    const { autoPublishCountKey, utcDayKey } = await import('@pavisie/plugins/community/channel-automations');
     const { app, redis, cookieHeader } = await authedApp();
     await redis.set(autoPublishCountKey(GUILD_ID, utcDayKey()), '7');
     const res = await app.inject({

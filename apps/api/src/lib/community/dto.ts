@@ -119,15 +119,12 @@ export function toSuggestionDto(row: Suggestion): SuggestionDto {
 }
 
 function toAnnouncementContent(raw: unknown): AnnouncementContentDto {
-  if (
-    raw &&
-    typeof raw === 'object' &&
-    'content' in raw &&
-    typeof (raw as { content: unknown }).content === 'string'
-  ) {
-    return { content: (raw as { content: string }).content };
-  }
-  return { content: '' };
+  const body = raw && typeof raw === 'object' ? (raw as { content?: unknown; embed?: unknown }) : {};
+  return {
+    content: typeof body.content === 'string' ? body.content : '',
+    // Announcements and stickies store the same flat embed, and both treat a bare color as no embed.
+    embed: parseStickyEmbed(body.embed),
+  };
 }
 
 export function toAnnouncementDto(row: ScheduledAnnouncement): AnnouncementDto {
