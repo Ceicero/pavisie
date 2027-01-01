@@ -28,8 +28,12 @@ degrades independently when its env vars are unset — the plugin itself never b
   `jobs/inbound.ts` logs "inbound event for a provider with no handleInbound" and drops it.
 
 Calls to these providers go through `providerFetch` (`http.ts`), which gives up after 10 seconds (30 for chat
-messages, EventSub creates and speech synthesis). Each poll job works through its connections one at a time, so a provider that stops answering would
-otherwise hold up its alerts for every server.
+messages, EventSub creates and speech synthesis). Each poll job works through its connections one at a time, so a
+provider that stops answering would otherwise hold up its alerts for every server.
+
+A timeout, a dropped connection, a 408, a 429 or a 5xx is an outage (`isProviderOutage`), not a broken connection: a token
+refresh is tried again on the next run without asking the admin to reconnect, and a Twitch alert keeps receiving live
+pushes. A refresh the provider refuses still asks for a reconnect.
 
 ## Twitch chat bot, channel points and currency (runtime only; managed on the creator dashboard)
 

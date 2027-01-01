@@ -1,7 +1,7 @@
 import type { IntegrationConnection, OAuthToken } from '@pavisie/database';
 import { decryptSecret, encryptSecret } from '@pavisie/core';
 import type { PluginContext } from '../../sdk';
-import { isTimeoutError, providerFetch } from '../http';
+import { isOutageStatus, isProviderOutage, providerFetch, ProviderUnavailableError } from '../http';
 
 /** Provider ids whose bot-side jobs need to refresh a user-authorized OAuth token at all (twitch/reddit poll
  * with an app-level client-credentials token instead, see `twitch.ts`/`reddit.ts`, so they aren't here).
@@ -49,8 +49,7 @@ interface InstagramRefreshResponse {
  * all (see `oauth-integrations.ts`'s exchange of the code for an already-long-lived token) — a long-lived
  * access token refreshes *itself*: `GET https://graph.instagram.com/refresh_access_token` bearing the current
  * token, no client id/secret involved. `refreshTokenEnc` is therefore never populated for this provider; the
- * current `accessTokenEnc` doubles as the refresh credential. Returns the new plaintext access token, or `null`
- * if the request failed.
+ * current `accessTokenEnc` doubles as the refresh credential. Returns and throws like `refreshOAuthToken`.
  */
 async function refreshInstagramToken(ctx: PluginContext, token: OAuthToken): Promise<string | null> {
   const currentAccessToken = decryptSecret(token.accessTokenEnc);
@@ -60,6 +59,7 @@ async function refreshInstagramToken(ctx: PluginContext, token: OAuthToken): Pro
     const res = await providerFetch(`https://graph.instagram.com/refresh_access_token?${params.toString()}`);
     if (!res.ok) {
       ctx.logger.warn({ status: res.status, provider: 'instagram' }, 'integrations: token refresh failed');
+      if (isOutageStatus(res.status)) throw new ProviderUnavailableError(res.status);
       return null;
     }
     const json = (await res.json()) as InstagramRefreshResponse;
@@ -75,7 +75,7 @@ async function refreshInstagramToken(ctx: PluginContext, token: OAuthToken): Pro
 
     return json.access_token;
   } catch (err) {
-    if (isTimeoutError(err)) throw err;
+    if (isProviderOutage(err)) throw err;
     ctx.logger.warn({ err, provider: 'instagram' }, 'integrations: token refresh request threw');
     return null;
   }
@@ -84,8 +84,8 @@ async function refreshInstagramToken(ctx: PluginContext, token: OAuthToken): Pro
 /** Refreshes one `OAuthToken` row in place. `instagram` is special-cased to Meta's own re-issue-by-current-token
  * scheme (`refreshInstagramToken`); `google_calendar`/`microsoft_calendar` use the standard refresh_token grant
  * via `OAUTH_REFRESH_META`. Returns the new plaintext access token, or `null` if there's no refresh token to use
- * (or none needed, for instagram) or the refresh request failed. A provider that didn't answer in time says nothing
- * about the grant, so that throws its `TimeoutError` instead of reading as "reconnect needed". */
+ * (or none needed, for instagram) or the provider refused the refresh. An outage (`isProviderOutage`: timeout,
+ * dropped connection, 429, 5xx) says nothing about the grant, so it throws instead of reading as "reconnect needed". */
 export async function refreshOAuthToken(
   ctx: PluginContext,
   providerId: OAuthRefreshableProviderId,
@@ -119,6 +119,7 @@ export async function refreshOAuthToken(
     const res = await providerFetch(meta.tokenUrl, { method: 'POST', headers, body });
     if (!res.ok) {
       ctx.logger.warn({ status: res.status, provider: providerId }, 'integrations: token refresh failed');
+      if (isOutageStatus(res.status)) throw new ProviderUnavailableError(res.status);
       return null;
     }
     const json = (await res.json()) as RawTokenResponse;
@@ -135,14 +136,15 @@ export async function refreshOAuthToken(
 
     return json.access_token;
   } catch (err) {
-    if (isTimeoutError(err)) throw err;
+    if (isProviderOutage(err)) throw err;
     ctx.logger.warn({ err, provider: providerId }, 'integrations: token refresh request threw');
     return null;
   }
 }
 
 /** Returns a valid (refreshing first if it's expired or expiring within `skewMs`) decrypted access token for
- * `connection`, or `null` if there's no token row, no refresh token, or the refresh failed. */
+ * `connection`, or `null` if there's no token row, no refresh token, or the refresh was refused. Throws when the
+ * provider is having an outage, like `refreshOAuthToken`. */
 export async function getValidAccessToken(
   ctx: PluginContext,
   providerId: OAuthRefreshableProviderId,

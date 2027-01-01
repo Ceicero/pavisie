@@ -2,7 +2,7 @@ import { z } from 'zod';
 import type { IntegrationConnection } from '@pavisie/database';
 import { redisKey } from '@pavisie/core';
 import type { PluginContext } from '../../sdk';
-import { isTimeoutError, providerFetch } from '../http';
+import { isOutageStatus, isProviderOutage, providerFetch } from '../http';
 import { formatTwitchStreamEmbed, type TwitchStream } from '../formatters/twitch';
 import {
   claimAlertOnce,
@@ -379,9 +379,9 @@ export async function ensureTwitchEventSub(
 
   noteRateLimit(res);
   ctx.logger.warn({ status: res.status }, 'integrations/twitch: EventSub subscription create failed');
-  // A 4xx other than 429 means Twitch rejected the request itself (bad credentials, callback refused) — surface it
-  // on the connection. 429/5xx are transient; the next poll retries without flipping the connection to ERROR.
-  if (res.status >= 400 && res.status < 500 && res.status !== 429) {
+  // Any other 4xx means Twitch rejected the request itself (bad credentials, callback refused) — surface it on the
+  // connection. An outage status is transient; the next poll retries without flipping the connection to ERROR.
+  if (res.status >= 400 && !isOutageStatus(res.status)) {
     await markConnectionError(
       ctx,
       connection.id,
@@ -470,10 +470,12 @@ export async function cleanupOrphanedTwitchEventSubs(ctx: PluginContext): Promis
     if (await deleteEventSubSubscription(ctx, token, clientId, orphan.id)) deleted += 1;
     else if (helixBackedOff()) break;
   }
-  ctx.logger.info(
-    { checked: webhookSubs.length, orphans: orphans.length, deleted },
-    'integrations/twitch: orphaned stream.online webhook subscriptions cleaned up',
-  );
+  if (orphans.length > 0) {
+    ctx.logger.info(
+      { checked: webhookSubs.length, orphans: orphans.length, deleted },
+      'integrations/twitch: orphaned stream.online webhook subscriptions cleaned up',
+    );
+  }
   return { checked: webhookSubs.length, deleted };
 }
 
@@ -538,21 +540,26 @@ async function handleTwitchInbound(
   const matches = connections.filter((c) => readAlertConfig(c).target.toLowerCase() === login);
 
   for (const connection of matches) {
-    const streamId = payload.event.id ?? `${login}:${payload.event.started_at ?? Date.now()}`;
-    const isNew = await claimAlertOnce(ctx, 'twitch', connection.id, streamId);
-    if (!isNew) continue;
+    try {
+      const streamId = payload.event.id ?? `${login}:${payload.event.started_at ?? Date.now()}`;
+      const isNew = await claimAlertOnce(ctx, 'twitch', connection.id, streamId);
+      if (!isNew) continue;
 
-    const config = readAlertConfig(connection);
-    const stream: TwitchStream = {
-      id: streamId,
-      user_id: connection.externalAccountId ?? '',
-      user_login: login,
-      user_name: payload.event.broadcaster_user_name ?? login,
-      started_at: payload.event.started_at,
-    };
-    const embed = formatTwitchStreamEmbed(stream, { template: config.template ?? undefined });
-    await sendConnectionAlert(ctx, connection, embed);
-    await markConnectionSynced(ctx, connection.id);
+      const config = readAlertConfig(connection);
+      const stream: TwitchStream = {
+        id: streamId,
+        user_id: connection.externalAccountId ?? '',
+        user_login: login,
+        user_name: payload.event.broadcaster_user_name ?? login,
+        started_at: payload.event.started_at,
+      };
+      const embed = formatTwitchStreamEmbed(stream, { template: config.template ?? undefined });
+      await sendConnectionAlert(ctx, connection, embed);
+      await markConnectionSynced(ctx, connection.id);
+    } catch (err) {
+      // Twitch delivers this event once, so one server's failure must not cost the others their alert.
+      ctx.logger.error({ err, connectionId: connection.id }, 'integrations/twitch: live alert failed');
+    }
   }
 }
 
@@ -578,10 +585,13 @@ export const twitchProvider: IntegrationProviderDef = {
     if (usingEventSub) {
       // `failed` leaves the connection as `ensureTwitchEventSub` left it (ERROR for a missing Twitch user) —
       // marking it synced here would immediately wipe that error again.
-      // A timeout is transient like a 5xx: flipping to ERROR would make `handleTwitchInbound` ignore live pushes.
+      // An outage is temporary: flipping to ERROR would make `handleTwitchInbound` ignore live pushes meanwhile.
       const result = await ensureTwitchEventSub(ctx, connection).catch((err: unknown) => {
-        if (!isTimeoutError(err)) throw err;
-        ctx.logger.warn({ connectionId: connection.id }, 'integrations/twitch: EventSub check timed out');
+        if (!isProviderOutage(err)) throw err;
+        ctx.logger.warn(
+          { err, connectionId: connection.id },
+          'integrations/twitch: Twitch unavailable for the EventSub check; will retry next poll',
+        );
         return 'failed' as const;
       });
       if (result !== 'failed') await markConnectionSynced(ctx, connection.id);
