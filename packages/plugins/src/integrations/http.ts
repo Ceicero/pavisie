@@ -26,3 +26,31 @@ export function providerFetch(
 export function isTimeoutError(err: unknown): boolean {
   return err instanceof Error && err.name === 'TimeoutError';
 }
+
+/** Thrown for a provider response that says the provider is having trouble, not that the request was wrong. */
+export class ProviderUnavailableError extends Error {
+  override readonly name = 'ProviderUnavailableError';
+
+  constructor(readonly status: number) {
+    super(`The provider answered HTTP ${status}.`);
+  }
+}
+
+/** True for statuses that ask the caller to try again later: request timeout, rate limit, any server error. */
+export function isOutageStatus(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500;
+}
+
+/** The messages Node's `fetch` uses for a network-level failure before the response (DNS, refused or reset
+ * connection, TLS) and while reading its body. Other `TypeError`s, such as an unparseable URL, are our own bugs. */
+const NETWORK_FAILURE_MESSAGES: ReadonlySet<string> = new Set(['fetch failed', 'terminated']);
+
+/** True when a provider request failed because the provider was slow, unreachable or unwell. That says nothing
+ * about the connection's credentials or settings, so callers should try again later rather than ask for a fix. */
+export function isProviderOutage(err: unknown): boolean {
+  return (
+    isTimeoutError(err) ||
+    err instanceof ProviderUnavailableError ||
+    (err instanceof TypeError && NETWORK_FAILURE_MESSAGES.has(err.message))
+  );
+}

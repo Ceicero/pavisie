@@ -1,6 +1,6 @@
 import type { PluginJob } from '../../sdk';
 import { providerIdFromEnum } from '../providers';
-import { isTimeoutError } from '../http';
+import { isProviderOutage } from '../http';
 import { refreshOAuthToken, type OAuthRefreshableProviderId } from '../providers/oauth-tokens';
 
 const WINDOW_MS = 30 * 60 * 1000; // refresh anything expiring within the next 30 minutes
@@ -44,11 +44,16 @@ export const tokenRefreshJob: PluginJob = {
       try {
         refreshed = await refreshOAuthToken(ctx, providerId, token);
       } catch (err) {
-        if (!isTimeoutError(err)) throw err;
-        ctx.logger.warn(
-          { connectionId: token.connectionId, provider: providerId },
-          'integrations: token refresh timed out; will retry next run',
-        );
+        // One connection's failure must not keep the tokens after it from being refreshed before they expire.
+        const fields = { err, connectionId: token.connectionId, provider: providerId };
+        if (isProviderOutage(err)) {
+          ctx.logger.warn(
+            fields,
+            'integrations: provider unavailable for token refresh; will retry next run',
+          );
+        } else {
+          ctx.logger.error(fields, 'integrations: token refresh threw');
+        }
         continue;
       }
       if (!refreshed) {
